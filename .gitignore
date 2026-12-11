@@ -4,3 +4,4 @@ third_party/
 .env.*
 .venv/
 __pycache__/
+/results/
