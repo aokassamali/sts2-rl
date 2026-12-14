@@ -1,0 +1,35 @@
+diff --git a/src/Sts2Headless/RunSimulator.cs b/src/Sts2Headless/RunSimulator.cs
+index 1e09c95..da4b30d 100644
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -1279,13 +1279,17 @@ public class RunSimulator
+
+         var entry = entries[idx];
+         if (!entry.IsStocked) return Error("Potion already purchased");
+-        if (player.Gold < entry.Cost) return Error("Not enough gold");
++        // The purchase may empty the shop slot before the log runs.
++        var potionName = entry.Model?.GetType().Name;
++        if (potionName == null) return Error($"Missing potion in shop slot {idx}");
++        var price = entry.Cost;
++        if (player.Gold < price) return Error("Not enough gold");
+
+         try
+         {
+             entry.OnTryPurchaseWrapper(merchantRoom.GetLocalInventory()).GetAwaiter().GetResult();
+             _syncCtx.Pump();
+-            Log($"Bought potion: {entry.Model.GetType().Name} for {entry.Cost}g");
++            Log($"Bought potion: {potionName} for {price}g");
+         }
+         catch (Exception ex)
+         {
+@@ -2674,7 +2678,9 @@ public class RunSimulator
+             ["is_stocked"] = e.IsStocked,
+         }).ToList();
+
+-        var potions = inv.PotionEntries.Select((e, i) => new Dictionary<string, object?>
++        var potions = inv.PotionEntries.Select((e, i) => !e.IsStocked
++            ? new Dictionary<string, object?> { ["index"] = i, ["is_stocked"] = false }
++            : new Dictionary<string, object?>
+         {
+             ["index"] = i,
+             ["name"] = _loc.Potion(e.Model?.Id.Entry ?? "?"),

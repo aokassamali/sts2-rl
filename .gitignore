@@ -3,5 +3,6 @@ third_party/
 .env
 .env.*
 .venv/
+.venv-sts2/
 __pycache__/
 /results/

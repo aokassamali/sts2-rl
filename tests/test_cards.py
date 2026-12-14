@@ -1,8 +1,10 @@
 """Small synthetic examples. No installed game or GPU needed."""
 import unittest
+from unittest.mock import patch
 
 import torch
 
+from inspect_hand import select_device
 from sts2rl.encoding.cards import CardEncoder, encode_hands
 from sts2rl.encoding.vocab import build_card_vocabs, build_vocab, encode_cards
 
@@ -17,6 +19,24 @@ class CardTests(unittest.TestCase):
     def setUp(self):
         self.vocab = build_card_vocabs(CATALOG)
         self.encoder = CardEncoder(self.vocab)
+
+    def test_device_selection(self):
+        with patch("torch.cuda.is_available", return_value=False):
+            self.assertEqual(select_device("auto").type, "cpu")
+            with self.assertRaisesRegex(SystemExit, "CUDA requested"):
+                select_device("cuda")
+        with patch("torch.cuda.is_available", return_value=True):
+            self.assertEqual(select_device("auto").type, "cuda")
+            self.assertEqual(select_device("cpu").type, "cpu")
+
+    @unittest.skipUnless(torch.cuda.is_available(), "No CUDA device")
+    def test_cuda_matches_cpu(self):
+        batch = encode_hands([[ATTACK, COMBO], [ATTACK]], self.vocab)
+        expected, mask = self.encoder(*batch)
+        actual, gpu_mask = self.encoder.to("cuda")(*(x.to("cuda") for x in batch))
+        self.assertTrue(actual.is_cuda)
+        torch.testing.assert_close(actual.cpu(), expected)
+        torch.testing.assert_close(gpu_mask.cpu(), mask)
 
     def test_vocab_and_lookup(self):
         ids = build_vocab(["B", "A", "A"])

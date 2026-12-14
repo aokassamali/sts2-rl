@@ -6,7 +6,17 @@ From the repo root in WSL, with the same CLI setup used for the random agent, ru
 bash scripts/inspect_hand.sh
 ```
 
-The script applies the small catalog patch to the local CLI once and builds it. It uses your current Python if it has PyTorch. Otherwise, `uv` downloads and caches a CPU environment. The demo reads the first hand of a direct A0 combat, prints it and exits without playing a card.
+The script applies the catalog and potion shop patches to the local CLI and builds it. The demo reads the first hand of a direct A0 combat, prints it and exits without playing a card.
+
+To verify your GPU in WSL, run
+
+```bash
+STS2_DEVICE=cuda bash scripts/inspect_hand.sh
+```
+
+This reuses an active CUDA build of PyTorch. Otherwise `uv` creates a local `.venv-sts2` and selects a PyTorch build using the detected driver. The first CUDA download can be several GB. The command stops if CUDA is unavailable. The first PyTorch output line reports the actual tensor device and GPU name.
+
+The default mode prefers CUDA when visible to the selected PyTorch installation. It reuses `.venv-sts2` if present, then tries the active Python. With neither available it downloads a CPU build for the small demo. Use `STS2_DEVICE=cpu` to force CPU. The simulator and hand assembly run on CPU in every mode.
 
 ## Read the output
 
