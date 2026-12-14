@@ -1,0 +1,53 @@
+diff --git a/src/Sts2Headless/Program.cs b/src/Sts2Headless/Program.cs
+index 68d74ca..a7c3d21 100644
+--- a/src/Sts2Headless/Program.cs
++++ b/src/Sts2Headless/Program.cs
+@@ -158,6 +158,9 @@ class Program
+                 var loadLang = cmd.TryGetProperty("lang", out var le) ? (le.GetString() ?? "en") : "en";
+                 return sim.LoadSave(saveJson, loadLang);
+             }
++            case "card_catalog":
++                return sim.GetCardCatalog();
++
+             case "get_map":
+                 return sim.GetFullMap();
+
+diff --git a/src/Sts2Headless/RunSimulator.cs b/src/Sts2Headless/RunSimulator.cs
+index f792e8d..1e09c95 100644
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -1981,6 +1981,26 @@ public class RunSimulator
+         };
+     }
+
++    public Dictionary<string, object?> GetCardCatalog()
++    {
++        EnsureModelDbInitialized();
++        // Match the IDs in combat exactly, independent of the display language.
++        var cards = ModelDb.AllCards.Select(c => new
++        {
++            id = c.Id.ToString(),
++            type = c.Type.ToString(),
++            target_type = c.TargetType.ToString(),
++            effects = c.DynamicVars.Values.Select(v => v.Name.ToLowerInvariant())
++                .Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray(),
++        }).OrderBy(c => c.id, StringComparer.Ordinal).ToArray();
++        return new Dictionary<string, object?>
++        {
++            ["type"] = "card_catalog",
++            ["game_build"] = typeof(CardModel).Assembly.ManifestModule.ModuleVersionId.ToString(),
++            ["cards"] = cards,
++        };
++    }
++
+     private Dictionary<string, object?> CombatPlayState(Player player)
+     {
+         var pcs = player.PlayerCombatState;
+@@ -2088,6 +2108,7 @@ public class RunSimulator
+                 ["cost"] = c.EnergyCost?.GetResolved() ?? 0,
+                 ["type"] = c.Type.ToString(),
+                 ["rarity"] = c.Rarity.ToString(),
++                ["upgraded"] = c.IsUpgraded,
+                 ["can_play"] = c.CanPlay(out _, out _),
+                 ["target_type"] = c.TargetType.ToString(),
+                 ["stats"] = stats.Count > 0 ? stats : null,
