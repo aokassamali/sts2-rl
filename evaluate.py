@@ -1,4 +1,4 @@
-"""Evaluate the random Ironclad policy on the CLI's default A0 encounter."""
+"""Evaluate random play on one encounter or across full A0 runs."""
 import argparse
 import csv
 from datetime import datetime
@@ -7,20 +7,26 @@ from statistics import mean
 import time
 
 from sts2rl.agents.random_agent import random_move
+from sts2rl.agents.run_agent import random_run_move
 from sts2rl.combat import run_fight
+from sts2rl.run import run_game
 
 
-def evaluate(agent, character, n_games=100, ascension=0):
-    combats = []
-    for seed in range(n_games):
+def evaluate(agent, character, n_games=100, ascension=0, *, play=run_fight, first_seed=0,
+             verbose=False):
+    results = []
+    for seed in range(first_seed, first_seed + n_games):
         try:
-            fight = run_fight(agent, character, seed, ascension)
+            result = play(agent, character, seed, ascension, verbose=verbose)
         except Exception as exc:
-            raise RuntimeError(f"Fight failed on seed {seed}: {exc}") from exc
-        combats.append(fight)
-        if len(combats) % 10 == 0:
-            print(f"Completed {len(combats)}/{n_games} fights", flush=True)
-    return combats
+            raise RuntimeError(f"Evaluation failed on seed {seed}: {exc}") from exc
+        results.append(result)
+        if result.get("error"):
+            print(f"Seed {seed} stopped at {result['last_decision']}: "
+                  f"{result['error'].splitlines()[0][:160]}", flush=True)
+        if len(results) % 10 == 0:
+            print(f"Processed {len(results)}/{n_games} seeds", flush=True)
+    return results
 
 
 def summarize(combats, seconds):
@@ -35,30 +41,62 @@ def summarize(combats, seconds):
     )
 
 
-def save_results(combats):
+def summarize_runs(results, seconds):
+    completed = [run for run in results if run["won"] is not None]
+    print(f"\nCompleted {len(completed)}/{len(results)} runs | "
+          f"Errors: {len(results) - len(completed)}")
+    if not completed:
+        return
+
+    # The CLI's floor number restarts every act. Map choices count rooms across acts.
+    act1 = sum(run["act"] >= 2 for run in completed)
+    act2 = sum(run["act"] >= 3 for run in completed)
+    wins = sum(run["won"] for run in completed)
+    avg_rooms = mean(run["rooms_entered"] for run in completed)
+    decisions = sum(run["decisions"] for run in results)
+    print("Act 1 clears   Act 2 clears   Wins   Win rate   Avg rooms   Decisions/s")
+    print(f"{act1:>12} {act2:>14} {wins:>6} {wins / len(completed):>10.1%}"
+          f" {avg_rooms:>11.2f} {decisions / seconds:>13.1f}")
+    best = max(completed, key=lambda run: (run["won"], run["act"], run["floor_in_act"]))
+    print(f"Furthest seed {best['seed']} | Act {best['act']} floor {best['floor_in_act']}")
+
+
+def save_results(results, prefix="fights"):
     directory = Path(__file__).resolve().parent / "results"
     directory.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    path = directory / f"fights_{timestamp}.csv"
+    path = directory / f"{prefix}_{timestamp}.csv"
     with path.open("x", newline="", encoding="utf-8") as output:
-        writer = csv.DictWriter(output, fieldnames=combats[0].keys())
+        writer = csv.DictWriter(output, fieldnames=results[0].keys())
         writer.writeheader()
-        writer.writerows(combats)
+        writer.writerows(results)
     return path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-games", type=int, default=100)
+    parser.add_argument("--full-run", action="store_true", help="Play from the opening to game over")
+    parser.add_argument("--seed", type=int, default=0, help="First seed in the batch")
+    parser.add_argument("--character", default="Ironclad")
+    parser.add_argument("--verbose", action="store_true", help="Show individual decisions")
     args = parser.parse_args()
     if args.n_games < 1:
         parser.error("--n-games must be positive")
 
-    print(f"Running {args.n_games} Ironclad A0 fights...", flush=True)
+    if args.full_run:
+        play, agent, report, prefix = run_game, random_run_move, summarize_runs, "runs"
+    else:
+        play, agent, report, prefix = run_fight, random_move, summarize, "fights"
+
+    print(f"Running {args.n_games} {args.character} A0 {prefix}...", flush=True)
     start = time.perf_counter()
-    combats = evaluate(random_move, "Ironclad", args.n_games)
-    summarize(combats, time.perf_counter() - start)
-    print(f"Saved {save_results(combats)}")
+    results = evaluate(agent, args.character, args.n_games, play=play,
+                       first_seed=args.seed, verbose=args.verbose)
+    report(results, time.perf_counter() - start)
+    print(f"Saved {save_results(results, prefix)}")
+    if any(result.get("error") for result in results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

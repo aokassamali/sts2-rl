@@ -18,8 +18,8 @@ def legal_combat_moves(state):
                         "target_index": enemy["index"],
                     },
                 })
-        
-        elif card["target_type"] in ("Self", "AllEnemies"):
+        else:
+            # The solo CLI resolves every other card target itself.
             moves.append({
                 "cmd": "action",
                 "action": "play_card",
@@ -27,7 +27,8 @@ def legal_combat_moves(state):
             })
 
     return moves
-    
+
+
 def random_move(state):
     """Choose a random move from state"""
     moves = legal_combat_moves(state)
