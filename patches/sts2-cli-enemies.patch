@@ -1,0 +1,28 @@
+diff --git a/src/Sts2Headless/RunSimulator.cs b/src/Sts2Headless/RunSimulator.cs
+index da4b30d..cedab93 100644
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -2180,6 +2180,7 @@ public class RunSimulator
+                                     else
+                                     {
+                                         intentInfo["damage"] = atk.GetTotalDamage(playerCreatures, e);
++                                        intentInfo["hits"] = hits;
+                                     }
+                                 }
+                                 catch { }
+@@ -2193,6 +2194,7 @@ public class RunSimulator
+                 // Enemy powers
+                 var ePowers = e.Powers?.Select(pw => new Dictionary<string, object?>
+                 {
++                    ["id"] = pw.Id.ToString(),
+                     ["name"] = _loc.Power(pw.Id.Entry),
+                     ["description"] = _loc.Bilingual("powers", pw.Id.Entry + ".description"),
+                     ["amount"] = pw.Amount,
+@@ -2201,6 +2203,7 @@ public class RunSimulator
+                 return new Dictionary<string, object?>
+                 {
+                     ["index"] = i,
++                    ["id"] = e.Monster?.Id.ToString(),
+                     ["name"] = _loc.Monster(e.Monster?.Id.Entry ?? "UNKNOWN"),
+                     ["hp"] = e.CurrentHp,
+                     ["max_hp"] = e.MaxHp,
