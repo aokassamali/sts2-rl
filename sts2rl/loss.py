@@ -18,3 +18,15 @@ def policy_loss(chances, residuals):
     and what happened minus the guess.
     """
     return -(torch.log(chances) * residuals).mean()
+
+
+def ppo_loss(new_chances, old_chances, residuals):
+    """policy_loss for training on the same moves several times.
+
+    old_chances were saved when the moves were played. Once a move's chance has gone
+    20% in the right direction, clipping stops the push.
+    """
+    ratio = new_chances / old_chances
+    unclipped = ratio * residuals
+    clipped = torch.clamp(ratio, 0.8, 1.2) * residuals
+    return -torch.min(unclipped, clipped).mean()

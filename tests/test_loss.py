@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from sts2rl.loss import policy_loss, value_loss
+from sts2rl.loss import policy_loss, ppo_loss, value_loss
 
 
 class ValueLossTests(unittest.TestCase):
@@ -45,6 +45,30 @@ class PolicyLossTests(unittest.TestCase):
             policy_loss(before[1:2], torch.tensor([residual])).backward()
             after = torch.softmax(scores.detach() - scores.grad, dim=0)
             self.assertEqual((after[1] > before[1]).item(), residual > 0)
+
+
+class PPOLossTests(unittest.TestCase):
+    def setUp(self):
+        self.old = torch.tensor([0.5, 0.2, 0.1, 0.6])
+        self.residuals = torch.tensor([0.31, 0.11, 0.61, -0.50])
+
+    def test_clip_only_stops_moves_that_went_far_enough(self):
+        new = torch.tensor([0.25, 0.22, 0.2, 0.3], requires_grad=True)
+        loss = ppo_loss(new, self.old, self.residuals)
+        self.assertAlmostEqual(loss.item(), -0.152, places=4)
+        loss.backward()
+        # Lowering the loss raises a chance when its gradient is negative.
+        self.assertTrue((new.grad[:2] < 0).all())
+        self.assertEqual(new.grad[2:].tolist(), [0, 0])
+
+    def test_first_pass_matches_policy_loss(self):
+        grads = []
+        for loss in (lambda new: ppo_loss(new, self.old, self.residuals),
+                     lambda new: policy_loss(new, self.residuals)):
+            new = self.old.clone().requires_grad_()
+            loss(new).backward()
+            grads.append(new.grad)
+        torch.testing.assert_close(*grads)
 
 
 if __name__ == "__main__":
