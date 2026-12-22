@@ -1,5 +1,5 @@
-"""Batched Ironclad fights against the local Sts2Bench server."""
-from dataclasses import dataclass
+"""Batched Ironclad fights and Act 1 runs against the local Sts2Bench server."""
+from dataclasses import dataclass, field
 from itertools import count
 import json
 import os
@@ -22,6 +22,9 @@ PILES = tuple("pile_" + name for name in CARDS)
 ENEMIES = ("enemy_ids", "enemy_stats", "intent_ids", "intent_damage", "intent_hits",
            "power_ids", "power_amounts")
 MOVES = ("card_pos", "target_pos", "move_mask")
+RUN = ("choice", "boss", "relic_ids", "relic_counters", "potion_ids", "potion_slots",
+       "room_types", "room_ahead", "event", "option_kinds", "option_keys", "option_relics",
+       "option_potions", "option_prices", "card_prices", "bundle")
 
 
 @dataclass
@@ -37,6 +40,7 @@ class Observation:
     picks: torch.Tensor
     piles: tuple
     copies: torch.Tensor
+    run: dict = field(default_factory=dict)
 
     def to(self, device):
         def group(values):
@@ -45,7 +49,8 @@ class Observation:
         return Observation(group(self.cards), {k: v.to(device) for k, v in self.enemies.items()},
                            group(self.player), group(self.moves), self.choosing.to(device),
                            self.source.to(device), self.zone.to(device), self.picked.to(device),
-                           self.picks.to(device), group(self.piles), self.copies.to(device))
+                           self.picks.to(device), group(self.piles), self.copies.to(device),
+                           {k: v.to(device) for k, v in self.run.items()})
 
 
 def _observation(data):
@@ -61,7 +66,8 @@ def _observation(data):
     return Observation(tuple(map(tensor, CARDS)), {k: tensor(k) for k in ENEMIES}, player,
                        tuple(map(tensor, MOVES)), tensor("choosing"), tensor("source"),
                        tensor("zone"), tensor("picked"), tensor("picks"),
-                       tuple(map(tensor, PILES)), tensor("copies"))
+                       tuple(map(tensor, PILES)), tensor("copies"),
+                       {k: tensor(k) for k in RUN} if "choice" in data.dtype.names else {})
 
 
 class Result(NamedTuple):
@@ -82,19 +88,30 @@ class Result(NamedTuple):
         return self.outcome != 0
 
 
-class FightSim:
-    """Fights are (encounter, seed, hp) with an optional fourth item, a deck of card IDs.
-    Each slot reserves one next fight. Move 0 collects a win or error during entry
-    without adding a decision. Exhausted slots accept only 0 and return None.
-    """
+class RunResult(NamedTuple):
+    """Same outcomes as Result, with floors counted from 1 at Neow."""
 
-    def __init__(self, encounters, slots=64, threads=1, seed=0, hp=80, fights=None,
-                 max_cards=10, random_loadout=False):
+    number: int
+    seed: str
+    outcome: int
+    hp: int
+    max_hp: int
+    floor: int
+    decisions: int
+    error: str | None
+
+    @property
+    def ended(self):
+        return self.outcome != 0
+
+
+class _Sim:
+    def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False):
         self.slots = slots
         self._rows = np.arange(slots)
-        if fights is None:
-            fights = ((encounters[k % len(encounters)], str(seed + k), hp) for k in count())
-        self._fights = enumerate(fights)
+        self._items = enumerate(items)
+        self._runs = runs
+        self._result = RunResult if runs else Result
         self._next = [None] * slots
         self._empty = list(range(slots))
         allowed = sorted(os.sched_getaffinity(0))
@@ -103,6 +120,8 @@ class FightSim:
         dotnet = shutil.which("dotnet") or str(Path.home() / ".dotnet/dotnet")
         args = [dotnet, str(BENCH), "--serve", "--slots", str(slots), "--threads", str(threads),
                 "--max-cards", str(max_cards)]
+        if runs:
+            args.append("--runs")
         if random_loadout:
             args.append("--random-loadout")
         # Pin before exec so the runtime's own threads inherit the same CPU limit.
@@ -120,6 +139,12 @@ class FightSim:
             header = json.loads(line)
             self.encounters = header["encounters"]
             self._vocabs(header["catalog"])
+            if runs:
+                names = header["run"]
+                self.run_vocab = {key: build_vocab(names[key + "s"])
+                                  for key in ("relic", "potion", "event")}
+                for key in ("choice", "room_type", "option_kind"):
+                    self.run_vocab[key] = {"<PAD>": 0, **{s: i for i, s in enumerate(names[key + "s"], 1)}}
             rarity = {c["id"]: c["rarity"] for c in header["catalog"]["cards"]}
             self.ironclad = [(card, rarity[card]) for card in header["ironclad"]]
             self._frame = np.dtype([(a["name"], a["dtype"], tuple(a["shape"]))
@@ -145,17 +170,24 @@ class FightSim:
                 raise ValueError(f"Server and Python disagree on {key} numbering")
 
     def _reserve(self, row):
-        item = next(self._fights, None)
+        item = next(self._items, None)
         if item is None:
             self._request["encounter"][row] = -1
             return None
-        number, fight = item
-        encounter, seed, hp, deck = (*fight, None) if len(fight) == 3 else fight
+        number, game = item
+        if self._runs:
+            seed, hp = game if isinstance(game, tuple) else (game, 0)
+            if hp < 0:
+                raise ValueError("HP must be nonnegative")
+            index, deck = 0, None
+        else:
+            encounter, seed, hp, deck = (*game, None) if len(game) == 3 else game
+            index = self.encounters.index(encounter)
         seed = str(seed)
         raw = seed.encode()
         if len(raw) > self._request.dtype["seed"].itemsize:
             raise ValueError("Seed is too long for Sts2Bench")
-        self._request[row] = (0, self.encounters.index(encounter), hp, len(raw), raw, -1, 0)
+        self._request[row] = (0, index, hp, len(raw), raw, -1, 0)
         if deck is not None:
             ids = self._request["deck"][row]
             if len(deck) > len(ids):
@@ -166,7 +198,7 @@ class FightSim:
                 if index < 2:
                     raise ValueError(f"Unknown card {card}")
                 ids[i] = index
-        return number, encounter, seed
+        return (number, seed) if self._runs else (number, encounter, seed)
 
     def _exchange(self, moves=None):
         for i in self._empty:
@@ -187,12 +219,6 @@ class FightSim:
         self._mask = data["move_mask"]
         return data
 
-    @staticmethod
-    def _error(data, row, fight):
-        _, encounter, seed = fight
-        error = data["error"][row].tobytes().rstrip(b"\0").decode(errors="replace")
-        return f"slot={row} encounter={encounter} seed={seed} {error}"
-
     def reset(self):
         data = self._exchange()
         self._current = self._next.copy()
@@ -200,7 +226,7 @@ class FightSim:
         return _observation(data)
 
     def step(self, moves):
-        """Return the new observation and one Result per slot, or None for an exhausted slot."""
+        """Return the new observation and one result per slot, or None for an exhausted slot."""
         if isinstance(moves, torch.Tensor):
             moves = moves.cpu().numpy()
         moves = np.asarray(moves)
@@ -212,12 +238,16 @@ class FightSim:
         data = self._exchange(moves)
         results = []
         for i, values in enumerate(data["result"].tolist()):
-            fight = self._current[i]
-            if fight is None:
+            game = self._current[i]
+            if game is None:
                 results.append(None)
                 continue
-            error = self._error(data, i, fight) if values[0] == 4 else None
-            result = Result(*fight, *values, error)
+            error = None
+            if values[0] == 4:
+                message = data["error"][i].tobytes().rstrip(b"\0").decode(errors="replace")
+                where = "" if self._runs else f" encounter={game[1]}"
+                error = f"slot={i}{where} seed={game[-1]} {message}"
+            result = self._result(*game, *values, error)
             results.append(result)
             if result.ended:
                 self._current[i] = self._next[i]
@@ -250,3 +280,23 @@ class FightSim:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class FightSim(_Sim):
+    """Fights are (encounter, seed, hp) with an optional fourth item, a deck of card IDs.
+    Each slot reserves one next fight. Move 0 collects a win or error during entry
+    without adding a decision. Exhausted slots accept only 0 and return None.
+    """
+
+    def __init__(self, encounters, slots=64, threads=1, seed=0, hp=80, fights=None,
+                 max_cards=10, random_loadout=False):
+        if fights is None:
+            fights = ((encounters[k % len(encounters)], str(seed + k), hp) for k in count())
+        super().__init__(fights, slots, threads, max_cards, random_loadout)
+
+
+class RunSim(_Sim):
+    """Play an iterable of seeds or (seed, HP) pairs. Zero HP uses the normal start."""
+
+    def __init__(self, seeds, slots=64, threads=1, max_cards=32):
+        super().__init__(seeds, slots, threads, max_cards, runs=True)

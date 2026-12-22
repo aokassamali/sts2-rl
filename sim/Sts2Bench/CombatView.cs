@@ -1,4 +1,6 @@
 using Sts2Sim.Core.Combat;
+using Sts2Sim.Core.Commands;
+using Sts2Sim.Core.Entities.Cards;
 using Sts2Sim.Core.Entities.Creatures;
 using Sts2Sim.Core.Entities.Players;
 using Sts2Sim.Core.Hooks;
@@ -8,7 +10,29 @@ using Sts2Sim.Core.MonsterMoves.Intents;
 using Sts2Sim.Core.Runs;
 using Sts2Sim.Core.ValueProps;
 
-static class CombatView
+sealed class CardPick(CardSelectionRequest request)
+{
+    public readonly CardSelectionRequest Request = request;
+    public readonly List<CardModel> Picks = new();
+    public readonly TaskCompletionSource<IReadOnlyList<CardModel>> Answer = new();
+    public bool CanFinish => Picks.Count >= Request.MinCount || (Request.Cancelable && Picks.Count == 0);
+
+    public bool Select(CardModel? card)
+    {
+        if (card != null) Picks.Add(card);
+        return card == null || Picks.Count == Request.MaxCount;
+    }
+
+    public void Write(Frame frame, int row)
+    {
+        frame.Choosing[row] = true;
+        frame.Picks[row, 0] = Request.MinCount;
+        frame.Picks[row, 1] = Request.MaxCount;
+        if (Request.Source is CardModel source) frame.Source[row] = Catalog.Card[source.Id];
+    }
+}
+
+sealed class CombatView
 {
     public static Player PreparePlayer(RunState run, int hp)
     {
@@ -39,5 +63,130 @@ static class CombatView
             ValueProp.Move, null, null, out _);
         int hits = attack.Repeats;
         return new Intent(type, hits == 0 ? 0 : (int)damage, hits);
+    }
+
+    public readonly List<(CardModel? Card, Creature? Target, PotionModel? Potion)> Moves = new();
+    public readonly Catalog.Preview Preview = new();
+    private readonly SortedDictionary<Catalog.Face, int[]> piles = new();
+
+    public void WritePiles(Frame frame, int row, Player player, PlayerCombatState? combat)
+    {
+        Preview.Clear();
+        piles.Clear();
+        if (combat == null) Count(player.Deck, 0);
+        else
+        {
+            Count(combat.DrawPile, 0);
+            Count(combat.DiscardPile, 1);
+            Count(combat.ExhaustPile, 2);
+        }
+        int col = 0;
+        foreach (var (card, counts) in piles) frame.PileCard(row, col++, card, counts);
+
+        void Count(CardPile pile, int index)
+        {
+            foreach (var card in pile.Cards)
+            {
+                var face = Preview.Read(card);
+                if (!piles.TryGetValue(face, out var counts)) piles[face] = counts = new int[3];
+                counts[index]++;
+            }
+        }
+    }
+
+    private IEnumerable<CardModel> Offered(CardPick choice, IReadOnlyList<CardModel> hand, bool runs)
+    {
+        var candidates = choice.Request.Candidates.Where(c => !hand.Contains(c));
+        if (!runs) return candidates.OrderBy(Preview.Read);
+
+        // Keep the first unpicked copy of each face, or a picked one if none remain.
+        var copies = new SortedDictionary<Catalog.Face, CardModel>();
+        foreach (var card in candidates)
+        {
+            var face = Preview.Read(card);
+            if (!copies.TryGetValue(face, out var previous) || choice.Picks.Contains(previous))
+                copies[face] = card;
+        }
+        return copies.Values;
+    }
+
+    public void Observe(Frame frame, int row, Player player, RunState run, CombatState state,
+        CardPick? choice, bool ended = false)
+    {
+        var combat = player.PlayerCombatState!;
+        var hand = combat.Hand.Cards;
+        WritePiles(frame, row, player, combat);
+        frame.Player(row, player, run, state.RoundNumber);
+        var enemies = CombatView.LivingEnemies(state).ToArray();
+        for (int i = 0; i < enemies.Length; i++)
+            frame.Enemy(row, i, enemies[i], player.Creature);
+
+        Moves.Clear();
+        Moves.Add(default);
+        frame.MoveMask[row, 0] = choice?.CanFinish ?? true;
+        IReadOnlyList<CardModel> cards = hand;
+        if (choice != null)
+        {
+            choice.Write(frame, row);
+            cards = hand.Concat(Offered(choice, hand, frame.Run != null)).ToArray();
+        }
+
+        IReadOnlyList<Creature>? hittable = null;
+        for (int i = 0; i < cards.Count; i++)
+        {
+            var card = cards[i];
+            bool playable = i < hand.Count && card.CanPlay(out _);
+            bool picked = choice?.Picks.Contains(card) ?? false;
+            frame.Card(row, i, Preview.Read(card), i < hand.Count, playable, picked);
+            if (choice != null)
+            {
+                if (!picked && choice.Request.Candidates.Contains(card)) Add(null);
+            }
+            // Opening effects can win before the first decision. Only 0 collects that result.
+            else if (playable && !ended)
+            {
+                if (card.TargetType == TargetType.AnyEnemy)
+                {
+                    hittable ??= state.HittableEnemies;
+                    for (int e = 0; e < enemies.Length; e++)
+                        if (hittable.Contains(enemies[e])) Add(enemies[e], e);
+                }
+                else if (card.TargetType is TargetType.AnyPlayer or TargetType.AnyAlly)
+                {
+                    foreach (var target in CombatTargetCandidates.ForCard(state, player, card.TargetType))
+                        Add(target);
+                }
+                else Add(null);
+            }
+
+            void Add(Creature? target, int enemy = -1)
+            {
+                frame.Move(row, Moves.Count, i + 1, enemy);
+                Moves.Add((card, target, null));
+            }
+        }
+
+        if (frame.Run == null || choice != null) return;
+        for (int slot = 0; slot < player.PotionSlots.Count; slot++)
+        {
+            if (player.PotionSlots[slot] is not { } potion) continue;
+            if (potion.TargetType == TargetType.AnyEnemy)
+            {
+                for (int e = 0; e < enemies.Length; e++) AddPotion(enemies[e], e);
+            }
+            else
+            {
+                var target = potion.TargetType is TargetType.Self or TargetType.AnyPlayer or TargetType.AnyAlly
+                    ? player.Creature : null;
+                AddPotion(target);
+            }
+
+            void AddPotion(Creature? target, int enemy = -1)
+            {
+                if (!PotionCmd.CanUseManually(state, player, potion, target)) return;
+                frame.Move(row, Moves.Count, frame.Run.FirstPotion + slot, enemy);
+                Moves.Add((null, target, potion));
+            }
+        }
     }
 }

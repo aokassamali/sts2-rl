@@ -72,7 +72,7 @@ sealed class CardArrays(Layout layout, int n, int cards, string prefix)
     }
 }
 
-sealed class Frame(Layout layout, int n, int cards)
+sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 {
     public const int Enemies = 6, Intents = 4, Powers = 12, PileCards = 40;
 
@@ -100,6 +100,8 @@ sealed class Frame(Layout layout, int n, int cards)
     private readonly int[,] result = layout.Add("result", new int[n, 5]);
     private readonly byte[,] error = layout.Add("error", new byte[n, 1024]);
 
+    public readonly RunArrays? Run = runs ? new RunArrays(layout, n, cards) : null;
+
     public void Card(int row, int col, Catalog.Face card, bool inHand, bool playable, bool selected)
     {
         if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
@@ -115,9 +117,10 @@ sealed class Frame(Layout layout, int n, int cards)
         for (int i = 0; i < counts.Length; i++) copies[row, i, col] = counts[i];
     }
 
-    public void Move(int row, int index, int card, int enemy)
+    public void Move(int row, int index, int position, int enemy = -1)
     {
-        cardPos[row, index] = card + 1;
+        if (index >= MoveMask.GetLength(1)) throw new InvalidOperationException("Too many moves");
+        cardPos[row, index] = position;
         targetPos[row, index] = enemy < 0 ? 0 : cards + 1 + enemy;
         MoveMask[row, index] = true;
     }
@@ -125,12 +128,12 @@ sealed class Frame(Layout layout, int n, int cards)
     public void Player(int row, Player player, RunState run, int round)
     {
         var hero = player.Creature;
-        var combat = player.PlayerCombatState!;
+        var combat = round == 0 && runs ? null : player.PlayerCombatState;
         playerStats[row, 0] = hero.CurrentHp;
         playerStats[row, 1] = hero.MaxHp;
         playerStats[row, 2] = hero.Block;
-        playerStats[row, 3] = combat.Energy;
-        playerStats[row, 4] = combat.MaxEnergy;
+        playerStats[row, 3] = combat?.Energy ?? 0;
+        playerStats[row, 4] = combat?.MaxEnergy ?? 0;
         playerStats[row, 5] = player.Gold;
         playerStats[row, 6] = round;
         playerStats[row, 7] = 0; // A0

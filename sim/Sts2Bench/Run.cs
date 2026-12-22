@@ -1,0 +1,356 @@
+using Sts2Sim.Core.Combat;
+using Sts2Sim.Core.Commands;
+using Sts2Sim.Core.Content;
+using Sts2Sim.Core.Entities.Merchant;
+using Sts2Sim.Core.Entities.Players;
+using Sts2Sim.Core.Events;
+using Sts2Sim.Core.Map;
+using Sts2Sim.Core.Models;
+using Sts2Sim.Core.Models.Characters;
+using Sts2Sim.Core.Models.Events;
+using Sts2Sim.Core.Rewards;
+using Sts2Sim.Core.Rooms;
+using Sts2Sim.Core.Runs;
+
+sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
+{
+    private sealed record Choice(ChoiceKind Kind, Action<Frame, int> Write)
+    {
+        public readonly TaskCompletionSource<int> Answer = new();
+    }
+
+    private readonly RunState run;
+    private readonly Player player;
+    private readonly CombatView view = new();
+    private readonly RoomCounts rooms = new();
+    private readonly Pending<Choice> pending = new();
+    private readonly Task<int> driver;
+    private readonly int boss;
+    private int decisions;
+
+    public Run(string seed, int hp, Encounter[] encounters)
+    {
+        run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: 0);
+        player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
+        run.AddPlayer(player);
+        if (hp > 0)
+        {
+            player.Creature.SetMaxHpInternal(hp);
+            player.Creature.SetCurrentHpInternal(hp);
+        }
+        driver = Play();
+        pending.Wait(driver);
+        boss = Array.FindIndex(encounters, e => e.Id == run.CurrentActBossEncounter!.IdEntry) + 1;
+        if (boss == 0) throw new InvalidOperationException("Unknown Act 1 boss");
+    }
+
+    // RunDriver calls this before resolving rewards or entering the next act.
+    private sealed class BossDefeated : Exception { }
+
+    public void ValidateCompletedCombat(CombatState state)
+    {
+        if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true })
+            throw new BossDefeated();
+    }
+
+    private async Task<int> Play()
+    {
+        try
+        {
+            var result = await new RunDriver(run, this).RunAsync(int.MaxValue);
+            if (run.IsGameOver) return 2;
+            throw new InvalidOperationException($"Run ended before the boss died: {result.Outcome}");
+        }
+        catch (BossDefeated) { return 1; }
+    }
+
+    private Task<int> Ask(ChoiceKind kind, Action<Frame, int> write)
+    {
+        var choice = new Choice(kind, write);
+        pending.Publish(choice);
+        return choice.Answer.Task;
+    }
+
+    public int Step(int move, int cap)
+    {
+        if (!driver.IsCompleted)
+        {
+            decisions++;
+            pending.Take().Answer.SetResult(move);
+            pending.Wait(driver);
+        }
+        if (driver.IsCompleted) return driver.Result;
+        return decisions >= cap ? 3 : 0;
+    }
+
+    public void Result(Frame frame, int row, int outcome) =>
+        frame.Result(row, outcome, player.Creature, run.TotalFloor, decisions);
+
+    public void Observe(Frame frame, int row)
+    {
+        if (pending.Current is not { } choice)
+        {
+            frame.MoveMask[row, 0] = true;
+            return;
+        }
+        var arrays = frame.Run!;
+        arrays.Write(row, choice.Kind, player, boss, (run.CurrentRoom as EventRoom)?.Event);
+        int col = 0;
+        foreach (var point in MapTravel.GetTravelablePointsFrom(run, run.CurrentMapPoint!))
+            arrays.Room(row, col++, point, rooms.After(point));
+        choice.Write(frame, row);
+    }
+
+    public async Task<CombatDecision> ChooseCombatActionAsync(CombatState state)
+    {
+        int move = await Ask(ChoiceKind.Fight, (f, r) => view.Observe(f, r, player, run, state, null));
+        var (card, target, potion) = view.Moves[move];
+        if (card != null) return new CombatDecision.PlayCard(card, target);
+        if (potion != null) return new CombatDecision.UsePotion(potion, target);
+        return new CombatDecision.EndTurn();
+    }
+
+    public async Task<IReadOnlyList<CardModel>> ChooseCardsAsync(CardSelectionRequest request)
+    {
+        var pick = new CardPick(request);
+        while (pick.Picks.Count < request.MaxCount)
+        {
+            CardModel? selected;
+            if (request.IsLiveCombatSelection)
+            {
+                var state = (CombatState)player.Creature.CombatState!;
+                int move = await Ask(ChoiceKind.CardPick, (f, r) => view.Observe(f, r, player, run, state, pick));
+                selected = view.Moves[move].Card;
+            }
+            else
+            {
+                var menu = new Menu<CardModel?>(ChoiceKind.CardPick);
+                if (pick.CanFinish) menu.Skip(null);
+                if (request.Bundles is { } bundles)
+                {
+                    for (int i = 0; i < bundles.Count; i++)
+                    {
+                        menu.Option(request.Candidates[i], OptionKind.CardBundle);
+                        foreach (var card in bundles[i]) menu.Card(null, card, bundle: i + 1);
+                    }
+                }
+                else
+                {
+                    // A second copy stays selectable until every copy has been picked.
+                    foreach (var group in request.Candidates.GroupBy(CardKey))
+                    {
+                        var card = group.FirstOrDefault(c => !pick.Picks.Contains(c));
+                        menu.Card(card, card ?? group.First(), picked: card == null);
+                    }
+                }
+                selected = await Choose(menu, pick);
+            }
+            if (pick.Select(selected)) break;
+        }
+        return pick.Picks;
+    }
+
+    public async Task<MapPoint> ChooseMapPointAsync(IReadOnlyList<MapPoint> options)
+    {
+        if (options.Count == 1) return options[0];
+        int move = await Ask(ChoiceKind.Map, (frame, row) =>
+        {
+            Outside(frame, row);
+            for (int i = 0; i < options.Count; i++)
+                frame.Move(row, i + 1, frame.Run!.FirstRoom + i);
+        });
+        return options[move - 1];
+    }
+
+    private void Outside(Frame frame, int row)
+    {
+        frame.Player(row, player, run, 0);
+        view.WritePiles(frame, row, player, null);
+    }
+
+    private static (ModelId, int, string) CardKey(CardModel card) =>
+        (card.Id, card.CurrentUpgradeLevel, string.Join(",", card.Enchantments
+            .Select(e => $"{e.Id}:{e.Magnitude}").Order(StringComparer.Ordinal)));
+
+    // Keep the original objects for the driver. Only the positions go on the wire.
+    private sealed class Menu<T>(ChoiceKind kind)
+    {
+        public readonly ChoiceKind Kind = kind;
+        public readonly List<T> Moves = [default!];
+        public bool CanSkip { get; private set; }
+        private readonly List<(CardModel Card, int Price, int Bundle, bool Picked, int Move)> cards = new();
+        private readonly List<(OptionKind Kind, int Key, int Relic, int Potion, int Price, int Move)> options = new();
+
+        public void Skip(T move)
+        {
+            Moves[0] = move;
+            CanSkip = true;
+        }
+
+        public void Card(T move, CardModel card, int price = 0, int bundle = 0, bool picked = false)
+        {
+            if (Kind == ChoiceKind.CardReward && cards.Any(c => CardKey(c.Card) == CardKey(card))) return;
+            bool enabled = !picked && bundle == 0;
+            cards.Add((card, price, bundle, picked, enabled ? Moves.Count : 0));
+            if (enabled) Moves.Add(move);
+        }
+
+        public void Option(T move, OptionKind kind, int key = 0, int relic = 0, int potion = 0,
+            int price = 0, bool enabled = true)
+        {
+            options.Add((kind, key, relic, potion, price, enabled ? Moves.Count : 0));
+            if (enabled) Moves.Add(move);
+        }
+
+        public void Write(Frame frame, int row, Catalog.Preview preview)
+        {
+            var arrays = frame.Run!;
+            frame.MoveMask[row, 0] = CanSkip;
+            for (int i = 0; i < cards.Count; i++)
+            {
+                var c = cards[i];
+                frame.Card(row, i, preview.Read(c.Card), false, false, c.Picked);
+                arrays.CardPrices[row, i] = c.Price;
+                arrays.Bundle[row, i] = c.Bundle;
+                if (c.Move != 0) frame.Move(row, c.Move, i + 1);
+            }
+            for (int i = 0; i < options.Count; i++)
+            {
+                var o = options[i];
+                arrays.Option(row, i, o.Kind, o.Key, o.Relic, o.Potion, o.Price);
+                if (o.Move != 0) frame.Move(row, o.Move, arrays.FirstOption + i);
+            }
+        }
+    }
+
+    private async Task<T> Choose<T>(Menu<T> menu, CardPick? pick = null)
+    {
+        int first = menu.CanSkip ? 0 : 1;
+        int count = menu.Moves.Count - first;
+        if (count == 0) throw new InvalidOperationException($"No legal moves for {menu.Kind}");
+        if (count == 1) return menu.Moves[first];
+        int move = await Ask(menu.Kind, (frame, row) =>
+        {
+            Outside(frame, row);
+            pick?.Write(frame, row);
+            menu.Write(frame, row, view.Preview);
+        });
+        return menu.Moves[move];
+    }
+
+    public Task<RewardDecision> ChooseRewardActionAsync(RewardsSet rewards)
+    {
+        var next = RewardDecisionClassifier.Classify(rewards);
+        if (next is RewardDecisionClassification.Automatic automatic) return Task.FromResult(automatic.Decision);
+        var choices = ((RewardDecisionClassification.Choice)next).Candidates;
+        var kind = choices[0] is RewardDecision.ResolveExtra { Reward: not CardReward }
+            ? ChoiceKind.OtherReward : ChoiceKind.CardReward;
+        var menu = new Menu<RewardDecision>(kind);
+        foreach (var decision in choices)
+        {
+            switch (decision)
+            {
+                case RewardDecision.SkipCard or RewardDecision.ResolveExtra { Skip: true }
+                    or RewardDecision.ResolveExtra { Reward: CardReward, SelectedCard: null }:
+                    menu.Skip(decision);
+                    break;
+                case RewardDecision.TakeCard take:
+                    menu.Card(decision, take.Card);
+                    break;
+                case RewardDecision.ResolveExtra { SelectedCard: { } card }:
+                    menu.Card(decision, card);
+                    break;
+                case RewardDecision.SelectCardAlternative alt:
+                    menu.Option(decision, OptionKind.RewardAlternative,
+                        Catalog.Runs.OptionKey(null, alt.Alternative.OptionId));
+                    break;
+                case RewardDecision.ResolveExtra { Reward: PotionReward potion }:
+                    menu.Option(decision, OptionKind.Potion, potion: Catalog.Runs.Potion[potion.Potion!.Id]);
+                    break;
+                case RewardDecision.ResolveExtra { Reward: CardRemovalReward }:
+                    menu.Option(decision, OptionKind.CardRemoval);
+                    break;
+                default: throw new NotSupportedException($"Unknown reward {decision}");
+            }
+        }
+        return Choose(menu);
+    }
+
+    public Task<ShopDecision> ChooseShopActionAsync(MerchantInventory inventory, Player player)
+    {
+        var menu = new Menu<ShopDecision>(ChoiceKind.Shop);
+        menu.Skip(new ShopDecision.Leave());
+        bool Available(MerchantEntry entry) => !entry.Purchased && entry.Price <= player.Gold;
+        foreach (var entry in inventory.Cards.Where(Available).DistinctBy(e => (CardKey(e.Card), e.Price)))
+            menu.Card(new ShopDecision.BuyCard(entry), entry.Card, entry.Price);
+        foreach (var entry in inventory.Relics.Where(Available))
+            menu.Option(new ShopDecision.BuyRelic(entry), OptionKind.Relic,
+                relic: Catalog.Runs.Relic[entry.Relic.Id], price: entry.Price);
+        if (player.PotionSlots.Contains(null))
+            foreach (var entry in inventory.Potions.Where(Available))
+                if (PotionCmd.CanProcure(entry.Potion, player))
+                    menu.Option(new ShopDecision.BuyPotion(entry), OptionKind.Potion,
+                        potion: Catalog.Runs.Potion[entry.Potion.Id], price: entry.Price);
+        if (Available(inventory.CardRemoval))
+            foreach (var card in player.Deck.Cards.Where(c => c.IsRemovable).DistinctBy(CardKey))
+                menu.Card(new ShopDecision.BuyCardRemoval(card), card, inventory.CardRemoval.Price);
+        return Choose(menu);
+    }
+
+    public Task<RestSiteDecision> ChooseRestSiteActionAsync(Player player, IReadOnlyList<RestSiteDecision> candidates)
+    {
+        var menu = new Menu<RestSiteDecision>(ChoiceKind.Rest);
+        var enabled = candidates.Where(c => c.IsEnabled);
+        foreach (var choice in enabled.Where(c => c is not RestSiteDecision.Smith))
+            menu.Option(choice, Enum.Parse<OptionKind>(choice.OptionId, ignoreCase: true));
+        foreach (var smith in enabled.OfType<RestSiteDecision.Smith>().DistinctBy(c => CardKey(c.Card)))
+            menu.Card(smith, smith.Card);
+        return Choose(menu);
+    }
+
+    public Task<int?> ChooseTreasureRelicAsync(Player player, IReadOnlyList<RelicModel> relics)
+    {
+        var menu = new Menu<int?>(ChoiceKind.Treasure);
+        menu.Skip(null);
+        for (int i = 0; i < relics.Count; i++)
+            menu.Option(i, OptionKind.Relic, relic: Catalog.Runs.Relic[relics[i].Id]);
+        return Choose(menu);
+    }
+
+    public Task<CustomEventDecision> ChooseCustomEventActionAsync(EventModel model) =>
+        Task.FromResult(CustomEventDecisionPolicy.ChooseDefault(model));
+
+    public Task<EventOption> ChooseEventOptionAsync(IReadOnlyList<EventOption> options)
+    {
+        var model = ((EventRoom)run.CurrentRoom!).Event;
+        var visible = model.GetVisibleState();
+        var menu = new Menu<EventOption>(ChoiceKind.Event);
+        foreach (var option in options)
+        {
+            var shown = visible.DescribeCandidate(option);
+            int key = Catalog.Runs.OptionKey(model.Id, option.Key);
+            int price = 0, relic = 0, potion = 0;
+            if (option.OfferedContent is { } offer && model is AncientEventModel)
+                relic = Catalog.Runs.Relic[new ModelId("RELIC", offer.ContentId)];
+            foreach (var value in shown.Values)
+            {
+                if (value.Name == "GoldLossScope" && value.Value == "All") price = player.Gold;
+                if (value.Kind == VisibleValueKind.Integer &&
+                    (value.Name == "Gold" && model is EndlessConveyor or RanwidTheElder or LuminousChoir
+                        or WhisperingHollow or WaterloggedScriptorium ||
+                     value.Name.EndsWith("Cost", StringComparison.Ordinal) &&
+                        model is TeaMaster or WelcomeToWongos or ZenWeaver or CrystalSphere))
+                    price = int.Parse(value.Value);
+                // Trades can show what the player gives up.
+                if (value.Kind != VisibleValueKind.ContentId || model is RanwidTheElder or TheFutureOfPotions or StoneOfAllTime)
+                    continue;
+                if (value.Name is "Relic" or "RelicId" or "RandomRelic" or "ReceiveRelic")
+                    relic = Catalog.Runs.Relic[new ModelId("RELIC", value.Value)];
+                if (value.Name is "Potion" or "PotionId")
+                    potion = Catalog.Runs.Potion[new ModelId("POTION", value.Value)];
+            }
+            menu.Option(option, OptionKind.EventOption, key, relic, potion, price, option.IsEnabled);
+        }
+        return Choose(menu);
+    }
+}

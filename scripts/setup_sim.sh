@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 repo=third_party/sts2-sim
 tag=v0.111.0.4
 commit=5ca9c4b12be6433eb1a0e6990d039327400ccdc9
-patch="$PWD/patches/sts2-sim-hook-dispatch.patch"
+patch="$PWD/patches/sts2-sim-speed.patch"
 if [[ ! -e "$repo" ]]; then
     taskset -c 0 git clone --depth 1 --branch "$tag" https://github.com/iRyougi/sts2-sim.git "$repo"
 fi
@@ -16,20 +16,26 @@ if [[ "$actual" != "$commit" ]]; then
 fi
 
 dirty_checkout() {
-    echo "$repo has local changes other than the exact hook dispatch patch. Leaving it untouched." >&2
+    echo "$repo has local changes outside the supported speed patches. Leaving it untouched." >&2
     exit 1
 }
 
-# The patch only edits tracked files. Accept a clean tree or that exact unstaged diff.
+# Accept only the exact unstaged patch, its old hooks-only version, or a clean tree.
 export GIT_OPTIONAL_LOCKS=0
 git -C "$repo" diff --cached --quiet || dirty_checkout
 untracked=$(git -C "$repo" ls-files --others --exclude-standard)
 [[ -z "$untracked" ]] || dirty_checkout
-if git -C "$repo" diff --quiet; then
+changes=$(git -C "$repo" diff --full-index -U2 --no-ext-diff --no-textconv --no-color \
+    --src-prefix=a/ --dst-prefix=b/)
+map=src/Sts2Sim.Core/Map/MapPathPruning.cs
+models=src/Sts2Sim.Core/Models/ModelDb.cs
+if [[ -z "$changes" ]]; then
     git -C "$repo" apply "$patch"
-elif ! git -C "$repo" diff --full-index -U2 --no-ext-diff --no-textconv --no-color \
-        --src-prefix=a/ --dst-prefix=b/ | cmp -s - "$patch"; then
-    dirty_checkout
+elif [[ "$changes" != "$(cat "$patch")" ]]; then
+    hooks=$(awk -v map="a/$map" -v models="a/$models" \
+        '/^diff --git / { skip = ($3 == map || $3 == models) } !skip' "$patch")
+    [[ "$changes" == "$hooks" ]] || dirty_checkout
+    git -C "$repo" apply --include="$map" --include="$models" "$patch"
 fi
 
 if ! command -v dotnet >/dev/null; then

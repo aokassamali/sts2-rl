@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Sts2Sim.Core.Map;
 using Sts2Sim.Core.Entities.Cards;
 using Sts2Sim.Core.Hooks;
 using Sts2Sim.Core.Models;
@@ -47,6 +50,38 @@ static class Catalog
         enemies = Enemies.Select(e => e.Id.ToString()), intents = Intents,
         powers = Powers.Select(p => p.Id.ToString()),
     };
+
+    public static class Runs
+    {
+        public static readonly Dictionary<ModelId, int> Relic = Index(Models<RelicModel>().Select(r => r.Id));
+        public static readonly Dictionary<ModelId, int> Potion = Index(Models<PotionModel>().Select(p => p.Id));
+        public static readonly Dictionary<ModelId, int> Event = Index(Models<EventModel>().Select(e => e.Id));
+        public static readonly string[] Rooms = Enum.GetValues<MapPointType>().Skip(1)
+            .Select(t => t == MapPointType.Unknown ? "?" : Name(t.ToString())).ToArray();
+
+        private static string Name(string name) => JsonNamingPolicy.SnakeCaseLower.ConvertName(name);
+
+        public static object Describe() => new
+        {
+            choices = Enum.GetNames<ChoiceKind>().Select(Name), room_types = Rooms,
+            relics = Relic.Keys.Select(r => r.ToString()), potions = Potion.Keys.Select(p => p.ToString()),
+            events = Event.Keys.Select(e => e.ToString()), option_kinds = Enum.GetNames<OptionKind>().Select(Name),
+        };
+
+        private static readonly ConcurrentDictionary<(ModelId?, int), string> Keys = new();
+
+        public static int OptionKey(ModelId? source, string key)
+        {
+            // FNV-1a is independent of the process salt used by string.GetHashCode().
+            uint hash = 2166136261;
+            foreach (char c in key) hash = unchecked((hash ^ c) * 16777619);
+            int id = (int)(hash % 1023) + 1;
+            string previous = Keys.GetOrAdd((source, id), key);
+            if (previous != key)
+                throw new InvalidOperationException($"Option key collision for {source}: {previous} and {key} ({id})");
+            return id;
+        }
+    }
 
     public readonly record struct Face((int Id, int Type, int Target, int Cost, bool Upgraded) Card,
                                        (int Id, float Amount)[] Effects) : IComparable<Face>

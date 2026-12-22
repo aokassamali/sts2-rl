@@ -6,6 +6,13 @@ using Sts2Sim.Core.Content;
 using Sts2Sim.Core.Models;
 using Sts2Sim.Core.Models.Characters;
 
+interface IGame
+{
+    int Step(int move, int cap);
+    void Observe(Frame frame, int row);
+    void Result(Frame frame, int row, int outcome);
+}
+
 static class FightServer
 {
     // A command byte (0 reset, 1 step), then per slot four int32 values
@@ -18,11 +25,12 @@ static class FightServer
     {
         using var output = Console.OpenStandardOutput();
         Console.SetOut(Console.Error);
-        int slots = 64, threads = 1, cards = 10, cap = 1000;
-        bool random = false;
+        int slots = 64, threads = 1, cards = 0, cap = 0;
+        bool random = false, runs = false;
         for (int i = 0; i < args.Length; i++)
         {
             string flag = args[i];
+            if (flag == "--runs") { runs = true; continue; }
             if (flag == "--random-loadout") { random = true; continue; }
             if (++i == args.Length || !int.TryParse(args[i], out int n) || n <= 0)
                 throw new ArgumentException($"Expected a positive integer for {flag}");
@@ -36,23 +44,27 @@ static class FightServer
             }
         }
 
+        if (cards == 0) cards = runs ? 32 : 10;
+        if (cap == 0) cap = runs ? int.MaxValue : 1000;
         ModelDb.Init(ContentRegistry.AllTypes);
         var encounters = Encounter.Find("ALL", withPlayer: false).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
         var layout = new Layout();
-        var frame = new Frame(layout, slots, cards);
-        output.Write(JsonSerializer.SerializeToUtf8Bytes(new
+        var frame = new Frame(layout, slots, cards, runs);
+        var header = new Dictionary<string, object>
         {
-            catalog = Catalog.Describe(), encounters = encounters.Select(e => e.Id),
-            ironclad = ModelDb.Character<Ironclad>().CardPool.AllCards
+            ["catalog"] = Catalog.Describe(), ["encounters"] = encounters.Select(e => e.Id),
+            ["ironclad"] = ModelDb.Character<Ironclad>().CardPool.AllCards
                 .Where(c => !c.IsMultiplayerOnly).Select(c => c.Id.ToString()),
-            arrays = layout.Describe(), seed_bytes = SeedBytes, max_deck = MaxDeck,
-        }));
+            ["arrays"] = layout.Describe(), ["seed_bytes"] = SeedBytes, ["max_deck"] = MaxDeck,
+        };
+        if (runs) header["run"] = Catalog.Runs.Describe();
+        output.Write(JsonSerializer.SerializeToUtf8Bytes(header));
         output.WriteByte((byte)'\n');
 
         using var input = Console.OpenStandardInput();
         var request = new byte[slots * RequestBytes];
         var buffer = new byte[layout.Size];
-        var battles = new Battle?[slots];
+        var games = new IGame?[slots];
         var startErrors = new Exception?[slots];
         int command = 0;
         using var barrier = new Barrier(threads);
@@ -92,7 +104,7 @@ static class FightServer
             for (int row = worker; row < slots; row += threads)
             {
                 var data = request.AsSpan(row * RequestBytes, RequestBytes);
-                var previous = command == 1 ? battles[row] : null;
+                var previous = command == 1 ? games[row] : null;
                 var error = command == 1 ? startErrors[row] : null;
                 int outcome = 0;
                 if (previous != null && error == null)
@@ -109,7 +121,7 @@ static class FightServer
                     }
                 }
                 if (command == 0 || outcome != 0 || error != null) Start(row, data);
-                if (battles[row] == null || startErrors[row] != null) frame.MoveMask[row, 0] = true;
+                if (games[row] == null || startErrors[row] != null) frame.MoveMask[row, 0] = true;
                 previous?.Result(frame, row, outcome);
                 if (error != null) frame.Error(row, error);
             }
@@ -117,7 +129,7 @@ static class FightServer
 
         void Start(int row, ReadOnlySpan<byte> data)
         {
-            battles[row] = null;
+            games[row] = null;
             startErrors[row] = null;
             int index = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
             if (index == -1) return;
@@ -127,9 +139,10 @@ static class FightServer
                 int length = BinaryPrimitives.ReadInt32LittleEndian(data[12..]);
                 string seed = Encoding.UTF8.GetString(data.Slice(16, length));
                 var deck = MemoryMarshal.Cast<byte, int>(data[(16 + SeedBytes)..]);
-                var next = new Battle(encounters[index], seed, hp, random,
-                    deck[0] == -1 ? null : deck.Slice(1, deck[0]).ToArray());
-                battles[row] = next;
+                IGame next = runs ? new Run(seed, hp, encounters)
+                    : new Battle(encounters[index], seed, hp, random,
+                        deck[0] == -1 ? null : deck.Slice(1, deck[0]).ToArray());
+                games[row] = next;
                 next.Observe(frame, row);
             }
             catch (Exception ex)

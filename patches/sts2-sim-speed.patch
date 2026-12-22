@@ -1027,6 +1027,257 @@ index 0f44779d757b049941a6c11d91ddc3e3a3242e9b..b0dde379f03fad1317240352e1bef30b
 +
      [Flags]
      internal enum CostSlot : byte { Energy = 1, EnergyLate = 2, Star = 4, All = 7 }
+diff --git a/src/Sts2Sim.Core/Map/MapPathPruning.cs b/src/Sts2Sim.Core/Map/MapPathPruning.cs
+index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e45207f0f 100644
+--- a/src/Sts2Sim.Core/Map/MapPathPruning.cs
++++ b/src/Sts2Sim.Core/Map/MapPathPruning.cs
+@@ -100,7 +100,8 @@ public static class MapPathPruning
+     public static List<List<MapPoint[]>> FindMatchingSegments(MapPoint startingMapPoint)
+     {
+-        var buckets = new Dictionary<ulong, List<SegmentGroup>>();
+-        var numbers = new NumberText();
++        var groups = new Dictionary<SegmentKey, List<MapPoint[]>>();
+         var path = new List<MapPoint>();
++        var finished = new HashSet<MapPoint>();
++        int firstNew = 0;
+ 
+         // Preserve FindAllPaths' child order and stop at the first Boss. Only the
+@@ -108,8 +109,10 @@ public static class MapPathPruning
+         void Visit(MapPoint point)
+         {
++            firstNew = Math.Min(firstNew, path.Count);
+             path.Add(point);
+             if (point.PointType == MapPointType.Boss)
+             {
+-                AddSegments(path, buckets, numbers);
++                AddSegments(path, groups, finished, firstNew);
++                firstNew = path.Count;
+             }
+             else
+@@ -121,21 +124,11 @@ public static class MapPathPruning
+             }
+             path.RemoveAt(path.Count - 1);
++            finished.Add(point);
+         }
+ 
+         Visit(startingMapPoint);
+-        var duplicates = new List<SegmentGroup>();
+-        foreach (List<SegmentGroup> bucket in buckets.Values)
+-        {
+-            foreach (SegmentGroup group in bucket)
+-            {
+-                if (group.Segments.Count > 1)
+-                {
+-                    duplicates.Add(group);
+-                }
+-            }
+-        }
+-        // Numeric coordinate order differs from the original ordinal key order.
+-        duplicates.Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+-        return duplicates.Select(group => group.Segments).ToList();
++        // Only duplicates need the original ordinal sort (e.g. row 10 before row 2).
++        return groups.Values.Where(group => group.Count > 1)
++            .OrderBy(group => GenerateSegmentKey(group[0]), StringComparer.Ordinal).ToList();
+     }
+ 
+@@ -162,44 +155,41 @@ public static class MapPathPruning
+     }
+ 
++    private readonly record struct SegmentKey(MapCoord Start, MapCoord End, UInt128 Types, string? Extra);
++
+     private static void AddSegments(
+         List<MapPoint> path,
+-        Dictionary<ulong, List<SegmentGroup>> buckets,
+-        NumberText numbers)
++        Dictionary<SegmentKey, List<MapPoint[]>> groups,
++        HashSet<MapPoint> finished,
++        int firstNew)
+     {
+         for (int i = 0; i < path.Count - 1; i++)
+         {
+-            if (!IsValidSegmentStartMapPoint(path[i]))
++            // A repeated segment always overlaps itself, so handling it again changes nothing.
++            if (finished.Contains(path[i]) || !IsValidSegmentStartMapPoint(path[i]))
+             {
+                 continue;
+             }
+ 
+-            for (int j = 2; j < path.Count - i; j++)
++            MapCoord start = path[i].coord;
++            if (start.row == 0) start.col = 0;
++            int firstEnd = Math.Max(i + 2, firstNew);
++            // Four bits per type and a leading 1 encode length as well as leading zeroes.
++            UInt128 types = 1;
++            bool fits = true;
++            for (int j = i; j < path.Count; j++)
+             {
+-                MapPoint end = path[i + j];
+-                if (!IsValidSegmentEndMapPoint(end))
++                MapPoint end = path[j];
++                int length = j - i + 1;
++                fits &= length <= 31 && (uint)end.PointType < 16;
++                types = (types << 4) | (uint)end.PointType;
++                if (j < firstEnd || !IsValidSegmentEndMapPoint(end)) continue;
++
++                var key = fits ? new SegmentKey(start, end.coord, types, null)
++                    : new SegmentKey(default, default, 0, GenerateSegmentKey(path.GetRange(i, length)));
++                if (!groups.TryGetValue(key, out var group))
+                 {
+-                    continue;
++                    groups.Add(key, group = new List<MapPoint[]>());
+                 }
+-
+-                int length = j + 1;
+-                var key = new SegmentKeyChars(path, i, length, numbers);
+-                ulong hash = HashKey(key);
+-                if (!buckets.TryGetValue(hash, out List<SegmentGroup>? bucket))
+-                {
+-                    bucket = new List<SegmentGroup>();
+-                    buckets.Add(hash, bucket);
+-                }
+-                SegmentGroup? group = null;
+-                foreach (SegmentGroup candidate in bucket)
+-                {
+-                    // Hashes never establish equality: compare every original
+-                    // key character, including culture-specific integer text.
+-                    if (KeyEquals(key, candidate.Key))
+-                    {
+-                        group = candidate;
+-                        break;
+-                    }
+-                }
+-                if (group is not null && HasOverlap(group.Segments, path, i, length))
++                else if (HasOverlap(group, path, i, length))
+                 {
+                     continue;
+@@ -207,10 +197,5 @@ public static class MapPathPruning
+                 var segment = new MapPoint[length];
+                 path.CopyTo(i, segment, 0, length);
+-                if (group is null)
+-                {
+-                    group = new SegmentGroup(GenerateSegmentKey(segment));
+-                    bucket.Add(group);
+-                }
+-                group.Segments.Add(segment);
++                group.Add(segment);
+             }
+         }
+@@ -256,115 +241,4 @@ public static class MapPathPruning
+     }
+ 
+-    private static ulong HashKey(SegmentKeyChars key)
+-    {
+-        ulong hash = 14695981039346656037UL;
+-        while (key.TryNext(out char value))
+-        {
+-            hash = unchecked((hash ^ value) * 1099511628211UL);
+-        }
+-        return hash;
+-    }
+-
+-    private static bool KeyEquals(SegmentKeyChars key, string text)
+-    {
+-        int index = 0;
+-        while (key.TryNext(out char value))
+-        {
+-            if (index >= text.Length || text[index++] != value)
+-            {
+-                return false;
+-            }
+-        }
+-        return index == text.Length;
+-    }
+-
+-    private sealed class SegmentGroup(string key)
+-    {
+-        public string Key { get; } = key;
+-        public List<MapPoint[]> Segments { get; } = new();
+-    }
+-
+-    private sealed class NumberText
+-    {
+-        private readonly Dictionary<int, string> _values = new();
+-        public string Get(int value)
+-        {
+-            if (!_values.TryGetValue(value, out string? text))
+-            {
+-                text = value.ToString();
+-                _values.Add(value, text);
+-            }
+-            return text;
+-        }
+-    }
+-
+-    // A non-allocating view of GenerateSegmentKey's character stream. Only an
+-    // accepted group's first key is materialized; number text is cached per call.
+-    private struct SegmentKeyChars
+-    {
+-        private readonly List<MapPoint> _path;
+-        private readonly int _offset;
+-        private readonly NumberText _numbers;
+-        private readonly MapCoord _first;
+-        private readonly MapCoord _last;
+-        private readonly int _headerTokens;
+-        private readonly int _tokenCount;
+-        private int _tokenIndex;
+-        private int _character;
+-        private string _text;
+-
+-        public SegmentKeyChars(List<MapPoint> path, int offset, int length, NumberText numbers)
+-        {
+-            _path = path;
+-            _offset = offset;
+-            _numbers = numbers;
+-            _first = path[offset].coord;
+-            _last = path[offset + length - 1].coord;
+-            _headerTokens = _first.row == 0 ? 6 : 8;
+-            _tokenCount = _headerTokens + length * 2 - 1;
+-            _tokenIndex = -1;
+-            _character = 0;
+-            _text = string.Empty;
+-        }
+-
+-        public bool TryNext(out char value)
+-        {
+-            while (_character >= _text.Length)
+-            {
+-                if (++_tokenIndex >= _tokenCount)
+-                {
+-                    value = default;
+-                    return false;
+-                }
+-                _text = Token(_tokenIndex);
+-                _character = 0;
+-            }
+-            value = _text[_character++];
+-            return true;
+-        }
+-
+-        private string Token(int index)
+-        {
+-            if (index >= _headerTokens)
+-            {
+-                int typeIndex = index - _headerTokens;
+-                return typeIndex % 2 == 1 ? "," : _numbers.Get((int)_path[_offset + typeIndex / 2].PointType);
+-            }
+-            if (_first.row == 0)
+-            {
+-                return index switch
+-                {
+-                    0 => _numbers.Get(_first.row), 1 => "-", 2 => _numbers.Get(_last.col),
+-                    3 => ",", 4 => _numbers.Get(_last.row), _ => "-",
+-                };
+-            }
+-            return index switch
+-            {
+-                0 => _numbers.Get(_first.col), 1 => ",", 2 => _numbers.Get(_first.row), 3 => "-",
+-                4 => _numbers.Get(_last.col), 5 => ",", 6 => _numbers.Get(_last.row), _ => "-",
+-            };
+-        }
+-    }
+-
+     private static bool PrunePaths(
+         MapPoint?[,] grid,
 diff --git a/src/Sts2Sim.Core/Models/AbstractModel.cs b/src/Sts2Sim.Core/Models/AbstractModel.cs
 index c324c739728541542317bd74c4f01cad3ae99be6..3e3a93656c6fbf0b6b88b675a10411b75d64ecdc 100644
 --- a/src/Sts2Sim.Core/Models/AbstractModel.cs
@@ -1038,3 +1289,33 @@ index c324c739728541542317bd74c4f01cad3ae99be6..3e3a93656c6fbf0b6b88b675a10411b7
 +
      protected AbstractModel()
      {
+diff --git a/src/Sts2Sim.Core/Models/ModelDb.cs b/src/Sts2Sim.Core/Models/ModelDb.cs
+index abd77cd4ebdd5e8157c17b08917601290ac09d52..7cae6c663221d14c473e92ce9fc36a5a168da77e 100644
+--- a/src/Sts2Sim.Core/Models/ModelDb.cs
++++ b/src/Sts2Sim.Core/Models/ModelDb.cs
+@@ -17,4 +17,5 @@ public static class ModelDb
+ 
+     private static readonly Dictionary<ModelId, AbstractModel> _contentById = new(_initialCapacity);
++    private static readonly Dictionary<Type, ModelId> _idsByType = new();
+ 
+     public static void Init(IEnumerable<Type> modelTypes)
+@@ -43,4 +44,5 @@ public static class ModelDb
+         AbstractModel value = (AbstractModel)Activator.CreateInstance(type)!;
+         _contentById[id] = value;
++        _idsByType[type] = id;
+     }
+ 
+@@ -49,4 +51,5 @@ public static class ModelDb
+     {
+         _contentById.Clear();
++        _idsByType.Clear();
+     }
+ 
+@@ -58,5 +61,6 @@ public static class ModelDb
+     public static ModelId GetId(Type type)
+     {
+-        return new ModelId(GetCategory(type), GetEntry(type));
++        // Relic pools look up the same immutable IDs hundreds of times per player.
++        return _idsByType.TryGetValue(type, out var id) ? id : new ModelId(GetCategory(type), GetEntry(type));
+     }
+ 
