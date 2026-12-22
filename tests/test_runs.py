@@ -109,13 +109,22 @@ class RunSimTests(unittest.TestCase):
             self.assertTrue(shop.run["option_prices"][0, 0] > 0)
             # Seven for sale and one removal slot per distinct starter card.
             self.assertEqual(shop.cards[0].count_nonzero(), 10)
+            self.assertEqual(shop.zone[0].tolist(), [2] * 7 + [3] * 3 + [0] * 22)
+            self.assertCountEqual(shop.cards[0][shop.zone == 3].tolist(),
+                                  shop.piles[0][shop.piles[0] != 0].tolist())
             bought, _ = sim.step([1])
             self.assertEqual(gold(shop) - gold(bought), shop.run["card_prices"][0, 0])
             self.assertEqual(bought.copies.sum(), 11)
             self.assertIn(shop.cards[0][0, 0], bought.piles[0][0])
-            removed, _ = sim.step([legal(bought).index((7, 0))])
-            self.assertEqual(gold(bought) - gold(removed), bought.run["card_prices"][0, 6])
+            self.assertEqual(bought.zone[0, :10].tolist(), [2] * 6 + [3] * 4)
+            # The card we bought is now itself a removal candidate.
+            card = shop.cards[0][0, 0]
+            slot, = ((bought.cards[0][0] == card) & (bought.zone[0] == 3)).nonzero().flatten().tolist()
+            removed, _ = sim.step([legal(bought).index((slot + 1, 0))])
+            self.assertEqual(gold(bought) - gold(removed), bought.run["card_prices"][0, slot])
             self.assertEqual(removed.copies.sum(), 10)
+            self.assertNotIn(card, removed.piles[0][0])
+            self.assertFalse((removed.zone == 3).any())
 
     def test_hidden_draw_order_and_future_rewards(self):
         with RunSim([4, 27], slots=2) as sim:

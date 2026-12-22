@@ -187,7 +187,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         public readonly ChoiceKind Kind = kind;
         public readonly List<T> Moves = [default!];
         public bool CanSkip { get; private set; }
-        private readonly List<(CardModel Card, int Price, int Bundle, bool Picked, int Move)> cards = new();
+        private readonly List<(CardModel Card, CardZone Zone, int Price, int Bundle, bool Picked, int Move)> cards = new();
         private readonly List<(OptionKind Kind, int Key, int Relic, int Potion, int Price, int Move)> options = new();
 
         public void Skip(T move)
@@ -196,11 +196,12 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             CanSkip = true;
         }
 
-        public void Card(T move, CardModel card, int price = 0, int bundle = 0, bool picked = false)
+        public void Card(T move, CardModel card, int price = 0, int bundle = 0, bool picked = false,
+            CardZone zone = CardZone.Offer)
         {
             if (Kind == ChoiceKind.CardReward && cards.Any(c => CardKey(c.Card) == CardKey(card))) return;
             bool enabled = !picked && bundle == 0;
-            cards.Add((card, price, bundle, picked, enabled ? Moves.Count : 0));
+            cards.Add((card, zone, price, bundle, picked, enabled ? Moves.Count : 0));
             if (enabled) Moves.Add(move);
         }
 
@@ -218,7 +219,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             for (int i = 0; i < cards.Count; i++)
             {
                 var c = cards[i];
-                frame.Card(row, i, preview.Read(c.Card), false, false, c.Picked);
+                frame.Card(row, i, preview.Read(c.Card), c.Zone, false, c.Picked);
                 arrays.CardPrices[row, i] = c.Price;
                 arrays.Bundle[row, i] = c.Bundle;
                 if (c.Move != 0) frame.Move(row, c.Move, i + 1);
@@ -302,7 +303,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
                         potion: Catalog.Runs.Potion[entry.Potion.Id], price: entry.Price);
         if (Available(inventory.CardRemoval))
             foreach (var card in player.Deck.Cards.Where(c => c.IsRemovable).DistinctBy(CardKey))
-                menu.Card(new ShopDecision.BuyCardRemoval(card), card, inventory.CardRemoval.Price);
+                menu.Card(new ShopDecision.BuyCardRemoval(card), card, inventory.CardRemoval.Price,
+                    zone: CardZone.ShopRemoval);
         return Choose(menu);
     }
 

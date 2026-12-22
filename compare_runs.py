@@ -299,7 +299,7 @@ def occurrence(items, i):
     return items[i], items[:i].count(items[i])
 
 
-def deck_options(cards, price):
+def deck_options(cards, price, action="card"):
     # Run.CardKey groups by enchantment too. Two distinct groups (e.g.
     # Sown and plain Defend) can look identical on the wire. The server
     # keeps the first occurrence of each group in deck order.
@@ -308,7 +308,7 @@ def deck_options(cards, price):
     for card in cards:
         key = face(card)
         if key not in offers:
-            item = "card", real_card(card), price
+            item = action, real_card(card), price
             n = seen[item]
             offers[key] = item if not n else (*item, n)
             seen[item] += 1
@@ -406,7 +406,7 @@ def menu(step, following, rooms):
                 product = what.removeprefix("buy_")
                 raw = state[product + "s"][m["args"][product + "_index"]]
                 if product == "card":
-                    item = "card", real_card(raw), raw["cost"]
+                    item = "buy_card", real_card(raw), raw["cost"]
                 else:
                     item = option(product, price=raw["cost"], **{product: raw["id"]})
             if move == m:
@@ -437,7 +437,7 @@ def menu(step, following, rooms):
             picked = 0
         else:
             raise ValueError(f"Expected a card selection after {kind}")
-    options = deck_options(cards, price)
+    options = deck_options(cards, price, "remove_card" if kind == "shop" else "card")
     if selecting:
         selected = options[face(cards[picked])]
     return label, items + list(options.values()), selected
@@ -488,9 +488,8 @@ def decisions(run, types):
             continue
         following = steps[i+1] if i+1 < len(steps) else None
         label, items, selected = menu(step, following, rooms)
-        if kind in ("rest_site", "shop") and selected and selected[0] == "card":
-            skip = (step["move"]["action"] in ("choose_option", "remove_card")
-                    and following["state"]["decision"] == "card_select")
+        if kind in ("rest_site", "shop") and selected and selected[0] in ("card", "remove_card"):
+            skip = following["state"]["decision"] == "card_select"
         count = sum(it[-1] for it in items) if label == "event" else len(items)
         if label == "fight" or count > 1:
             yield i, rooms, label, items, selected, None
@@ -528,7 +527,8 @@ def sim_menu(obs, labels, data, rooms, cards, state):
                                 model("relic", data["option_relics"][j]),
                                 model("potion", data["option_potions"][j]),
                                 data["option_prices"][j], any(p == pos for _, p, _ in positions))
-    fight = labels["choice"][data["choice"]] == "fight"
+    choice = labels["choice"][data["choice"]]
+    fight = choice == "fight"
     if fight:
         cards = [card[:-1] for card in cards]
     offered = []
@@ -551,8 +551,12 @@ def sim_menu(obs, labels, data, rooms, cards, state):
             card = cards[pos - 1]
             if live:
                 card = (*card[:-1], None)
-            item = "card", card, data["card_prices"][pos - 1]
-            if live and obs.zone[0, pos - 1] == 1:
+            zone = int(obs.zone[0, pos - 1])
+            action = "card"
+            if choice == "shop":
+                action = {2: "buy_card", 3: "remove_card"}.get(zone, f"invalid zone {zone}")
+            item = action, card, data["card_prices"][pos - 1]
+            if live and zone == 1:
                 item = *item, pos - 1
             if not live:
                 seen[item] += 1

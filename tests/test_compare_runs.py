@@ -104,6 +104,19 @@ class CompareRunsTests(unittest.TestCase):
                      relics=[dict(is_stocked=True, index=0, cost=110)])
         self.assertEqual(runs.stock(state), [runs.action("leave_room")])
 
+    def test_buy_and_remove_same_card_at_same_price(self):
+        bash = dict(card("CARD.BASH"), removable=True)
+        player = dict(potions=[], potion_slots=2, relics=[], gold=100, deck=[bash])
+        state = dict(decision="shop", player=player, card_removal_cost=75, potions=[], relics=[],
+                     cards=[dict(bash, index=0, is_stocked=True, cost=75, card_cost=bash["cost"])])
+        following = dict(state=dict(decision="card_select", cards=[bash]),
+                         move=runs.action("select_cards", indices="0"))
+        _, items, removal = runs.menu(dict(state=state, move=runs.action("remove_card")), following, {})
+        _, _, sale = runs.menu(dict(state=state, move=runs.action("buy_card", card_index=0)), None, {})
+        self.assertEqual(items, [runs.SKIP, sale, removal])
+        self.assertEqual(sale[1:], removal[1:])
+        self.assertEqual((sale[0], removal[0]), ("buy_card", "remove_card"))
+
     def test_choose_by_room_and_counts(self):
         rooms = {(2, 2): ("?", ((1, 1),)), (2, 3): ("?", ((0, 1),))}
         step = dict(state=dict(decision="map_select"), move=runs.action("select_map_node", row=2, col=3))

@@ -8,27 +8,12 @@ import torch
 
 from sts2rl.agents.fight_net import best_moves, load_fighter
 from sts2rl.agents.rules import STRIKE
-from sts2rl.decks import STARTER
 
 
 SCORES = Path(__file__).with_name("card_scores.json")
 # RunSim shows the monsters, but no room type for the current fight.
 ELITES = ("BYGONE_EFFIGY", "BYRDONIS", "PHROG_PARASITE", "WRIGGLER", "PHANTASMAL_GARDENER",
           "SKULKING_COLONY", "TERROR_EEL")
-
-
-def shop_items(menu, prices, deck):
-    # Basic cards are never for sale. If they are missing, the removal
-    # service is spent or unaffordable. A duplicate for sale is still a buy.
-    if deck.intersection(STARTER).difference(menu.values()):
-        return
-    # Run.cs puts removals last at one price, without a separate action ID.
-    # If the deck has no basics, be conservative about an ambiguous tail.
-    for move in reversed(menu):
-        name = menu[move]
-        if name not in deck or prices[move] != prices[max(prices)]:
-            break
-        menu[move] = "remove_strike" if name == STRIKE else "remove"
 
 
 class Baseline:
@@ -42,26 +27,26 @@ class Baseline:
         self.rng = {}
         self.bought = {}
 
-    def menu(self, obs, row, kind, moves, positions):
+    def menu(self, obs, row, moves, positions):
         run = obs.run
         cards = obs.cards[0].shape[1]
         first_room = 1 + cards + 6 + 3 + 8
         first_option = first_room + 7
-        menu, prices = {}, {}
+        menu = {}
         for i in moves:
             p = positions[i]
             if p == 0:
                 menu[i] = "skip"
             elif p <= cards:
-                menu[i] = self.labels["card"][obs.cards[0][row, p-1]]
-                prices[i] = int(run["card_prices"][row, p-1])
+                card = self.labels["card"][obs.cards[0][row, p-1]]
+                if obs.zone[row, p-1] == 3:
+                    menu[i] = "remove_strike" if card == STRIKE else "remove"
+                else:
+                    menu[i] = card
             elif p < first_option:
                 menu[i] = self.labels["room_type"][run["room_types"][row, p-first_room]]
             else:
                 menu[i] = self.labels["option_kind"][run["option_kinds"][row, p-first_option]]
-        if kind == "shop":
-            deck = {self.labels["card"][i] for i in obs.piles[0][row].tolist() if i}
-            shop_items(menu, prices, deck)
         return menu
 
     def __call__(self, obs, seeds):
@@ -111,7 +96,7 @@ class Baseline:
             else:
                 if kind == "event" and obs.run["event"][row] == self.neow:
                     kind = "neow"
-                menu = self.menu(obs, row, kind, moves, pos[row])
+                menu = self.menu(obs, row, moves, pos[row])
                 move = self.rules.choose(kind, menu, hp, self.scores, rng, self.bought.get(seed) == floor)
                 if kind == "shop" and menu[move].startswith("CARD."):
                     self.bought[seed] = floor

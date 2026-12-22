@@ -9,7 +9,7 @@ import torch
 
 from score_cards import fit
 from score_runs import play
-from sts2rl.agents.baseline import Baseline, shop_items
+from sts2rl.agents.baseline import Baseline
 from sts2rl.agents.fight_net import CHECKPOINT, load_fighter
 from sts2rl.agents.rules import Rules, STRIKE
 from sts2rl.decks import practice_cards, random_deck
@@ -46,20 +46,13 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.choose("rest", menu, first_upgrade=True), 2)
 
     def test_shop(self):
-        menu = {0: "skip", 1: "CARD.B", 2: "relic", 3: STRIKE, 4: "CARD.C"}
-        shop_items(menu, {1: 60, 3: 75, 4: 75}, {STRIKE, "CARD.C"})
+        menu = {0: "skip", 1: "CARD.B", 2: "relic", 3: "remove_strike", 4: "remove"}
         self.assertEqual(self.choose("shop", menu), 3)
-        self.assertEqual(menu[4], "remove")
         del menu[3], menu[4]
         self.assertEqual(self.choose("shop", menu), 1)
         self.assertEqual(self.choose("shop", menu, bought=True), 2)
         self.assertEqual(self.choose("shop", {0: "skip", 1: "potion"}), 0)
         self.assertEqual(self.choose("shop", {0: "skip", 1: "CARD.A"}, buy_any=True), 1)
-
-    def test_duplicate_for_sale_without_removal(self):
-        menu = {0: "skip", 1: "CARD.B"}
-        shop_items(menu, {1: 42}, {STRIKE, "CARD.B"})
-        self.assertEqual(self.choose("shop", menu), 1)
 
     def test_map(self):
         menu = {1: "monster", 2: "rest_site", 3: "elite"}
@@ -97,6 +90,16 @@ class RuleTests(unittest.TestCase):
 
 @unittest.skipUnless(BENCH.is_file() and CHECKPOINT.is_file(), "Needs Sts2Bench and show-6")
 class ScoreTests(unittest.TestCase):
+    def test_shop_uses_zone_even_for_identical_cards(self):
+        with RunSim([0], slots=1) as sim:
+            player = Baseline(sim, False, Rules())
+            obs = sim.reset()
+            obs.cards[0][0, :3] = torch.tensor([sim.card_vocab["card"][s] for s in ("CARD.BASH", STRIKE, "CARD.BASH")])
+            obs.run["card_prices"][0, :3] = 75
+            obs.zone[0, :3] = torch.tensor([3, 3, 2])
+            self.assertEqual(player.menu(obs, 0, range(4), [0, 1, 2, 3]),
+                             {0: "skip", 1: "remove", 2: "remove_strike", 3: "CARD.BASH"})
+
     @torch.inference_mode()
     def test_fight_moves_match_raw_network(self):
         with RunSim([], slots=1) as sim:
@@ -110,6 +113,7 @@ class ScoreTests(unittest.TestCase):
         with FightSim(groups, slots=len(fights), max_cards=32, fights=fights) as sim:
             obs = sim.reset()
             while finished < len(fights):
+                self.assertFalse((obs.zone == 3).any())
                 expected = player.net(obs)[0].argmax(1)
                 # Simulate a legal potion appended to ordinary combat menus.
                 # It is out of range for CombatNet, even on rows it won't choose.

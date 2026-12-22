@@ -137,7 +137,8 @@ sealed class CombatView
             var card = cards[i];
             bool playable = i < hand.Count && card.CanPlay(out _);
             bool picked = choice?.Picks.Contains(card) ?? false;
-            frame.Card(row, i, Preview.Read(card), i < hand.Count, playable, picked);
+            var zone = i < hand.Count ? CardZone.Hand : CardZone.Offer;
+            frame.Card(row, i, Preview.Read(card), zone, playable, picked);
             if (choice != null)
             {
                 if (!picked && choice.Request.Candidates.Contains(card)) Add(null);

@@ -72,6 +72,8 @@ sealed class CardArrays(Layout layout, int n, int cards, string prefix)
     }
 }
 
+enum CardZone { Hand = 1, Offer, ShopRemoval }
+
 sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 {
     public const int Enemies = 6, Intents = 4, Powers = 12, PileCards = 40;
@@ -102,11 +104,11 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 
     public readonly RunArrays? Run = runs ? new RunArrays(layout, n, cards) : null;
 
-    public void Card(int row, int col, Catalog.Face card, bool inHand, bool playable, bool selected)
+    public void Card(int row, int col, Catalog.Face card, CardZone location, bool playable, bool selected)
     {
         if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
         hand.Write(row, col, card, playable);
-        zone[row, col] = inHand ? 1 : 2;
+        zone[row, col] = (long)location;
         picked[row, col] = selected;
     }
 
