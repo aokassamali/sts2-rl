@@ -62,7 +62,8 @@ class FightSimTests(unittest.TestCase):
             enemies, em = enemy_encoder(**obs.enemies)
             player = PlayerEncoder(enemy_encoder.power_encoder)(*obs.player)
             piles = PileEncoder()(card_encoder(*obs.piles)[0], obs.copies)
-            out, _ = CombatTransformer()(player, cards, cm, enemies, em, piles)
+            out, _ = CombatTransformer()(player, cards, cm, enemies, em, piles,
+                                         *(cards[:, :0], cm[:, :0]) * 4)
             scores = MoveScorer()(out, *obs.moves)
             card, target, mask = obs.moves
             self.assertTrue(torch.equal(scores.isfinite(), mask))

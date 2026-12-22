@@ -9,7 +9,7 @@ from sts2rl.encoding.player import PlayerEncoder
 
 
 class CombatTransformer(nn.Module):
-    """Let the player, cards, enemies and piles in each fight look at each other."""
+    """Let everything the network can see look at everything else."""
 
     def __init__(self):
         super().__init__()
@@ -20,18 +20,26 @@ class CombatTransformer(nn.Module):
             layer, num_layers=2, enable_nested_tensor=False
         )
 
-    def forward(self, player, cards, card_mask, enemies, enemy_mask, piles):
-        """Return [batch, 1 + cards + enemies + 3, 64] and a mask of the real entries."""
-        player = player.unsqueeze(1)                             # [batch, 1, 64]
-        # Moves find cards and enemies by position, so the piles go last.
-        everything = torch.cat([player, cards, enemies, piles], dim=1)
+    def forward(self, player, cards, card_mask, enemies, enemy_mask, piles,
+                potions, potion_mask, rooms, room_mask,
+                options, option_mask, relics, relic_mask):
+        """Return one vector per thing, [batch, things, 64], and a mask of the real ones.
 
-        # Masks must be joined in the same order as the vectors.
+        Moves find things by position, so this order must match the server's. In a full
+        run: player 0, cards 1, enemies 33, piles 39, potions 42, rooms 50, options 57,
+        relics 73, and 97 things in total.
+        """
+        player = player.unsqueeze(1)                             # [batch, 1, 64]
+        everything = torch.cat([player, cards, enemies, piles,
+                                potions, rooms, options, relics], dim=1)
+
+        # Masks have one True or False per thing, joined in the same order.
         player_mask = torch.ones(player.shape[0], 1, dtype=torch.bool,
                                  device=player.device)
         # An empty pile is still real: it says a reshuffle is coming.
         pile_mask = torch.ones(piles.shape[0], 3, dtype=torch.bool, device=piles.device)
-        mask = torch.cat([player_mask, card_mask, enemy_mask, pile_mask], dim=1)
+        mask = torch.cat([player_mask, card_mask, enemy_mask, pile_mask,
+                          potion_mask, room_mask, option_mask, relic_mask], dim=1)
 
         # Our masks say True for real. PyTorch wants True for padding.
         out = self.transformer(everything, src_key_padding_mask=~mask)
@@ -110,5 +118,7 @@ class CombatNet(nn.Module):
         cards = cards + self.zone(obs.zone) + obs.picked.unsqueeze(2) * self.picked
         pile_cards, _ = self.cards(*obs.piles)
         piles = self.piles(pile_cards, obs.copies)
-        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles)
+        # A single fight has no potions, rooms, options or relics to show.
+        nothing = (cards[:, :0], card_mask[:, :0]) * 4
+        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles, *nothing)
         return self.scorer(out, *obs.moves), self.value(out)
