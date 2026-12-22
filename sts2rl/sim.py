@@ -106,7 +106,8 @@ class RunResult(NamedTuple):
 
 
 class _Sim:
-    def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False):
+    def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False,
+                 max_decisions=None):
         self.slots = slots
         self._rows = np.arange(slots)
         self._items = enumerate(items)
@@ -122,6 +123,8 @@ class _Sim:
                 "--max-cards", str(max_cards)]
         if runs:
             args.append("--runs")
+        if max_decisions is not None:
+            args.extend(["--max-decisions", str(max_decisions)])
         if random_loadout:
             args.append("--random-loadout")
         # Pin before exec so the runtime's own threads inherit the same CPU limit.
@@ -298,5 +301,10 @@ class FightSim(_Sim):
 class RunSim(_Sim):
     """Play an iterable of seeds or (seed, HP) pairs. Zero HP uses the normal start."""
 
-    def __init__(self, seeds, slots=64, threads=1, max_cards=32):
-        super().__init__(seeds, slots, threads, max_cards, runs=True)
+    def __init__(self, seeds, slots=64, threads=1, max_cards=32, max_decisions=None):
+        super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions)
+
+    @property
+    def current_seeds(self):
+        """Seeds of the current observation, including replacements after a step."""
+        return [game[1] if game else None for game in self._current]
