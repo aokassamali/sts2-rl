@@ -1,8 +1,13 @@
-"""Player preprocessing tests. No game or PyTorch installation needed."""
+"""Player feature and encoder tests. No game installation needed."""
 import math
 import unittest
 
-from sts2rl.encoding.player import calculate_incoming_damage, player_features
+import torch
+
+from sts2rl.encoding.enemies import EnemyEncoder, build_enemy_vocabs, encode_enemies
+from sts2rl.encoding.player import (
+    PlayerEncoder, calculate_incoming_damage, player_features,
+)
 
 
 class PlayerTests(unittest.TestCase):
@@ -44,3 +49,58 @@ class PlayerTests(unittest.TestCase):
                 self.assertEqual(features[4], expected_hp / 100)
                 self.assertEqual(features[1], 1.2)
                 self.assertEqual(features[7], 0)
+
+
+class PlayerEncoderTests(unittest.TestCase):
+    def setUp(self):
+        slime = dict(id="MONSTER.SLIME", hp=12, max_hp=15, block=0, intents=None,
+                     powers=[{"id": "POWER.STRENGTH", "amount": 4},
+                             {"id": "POWER.WEAK", "amount": 1}])
+        self.battles = [[slime]]
+        self.vocab = build_enemy_vocabs(self.battles)
+        self.enemies = EnemyEncoder(self.vocab)
+        self.encoder = PlayerEncoder(self.enemies.power_encoder)
+        self.strength = self.vocab["power"]["POWER.STRENGTH"]
+        self.weak = self.vocab["power"]["POWER.WEAK"]
+
+    def test_one_vector_per_player(self):
+        stats = torch.rand(3, 12)
+        vectors = self.encoder(stats, torch.full((3, 1, 2), self.strength),
+                               torch.ones(3, 1, 2))
+        self.assertEqual(vectors.shape, (3, 64))
+
+    def test_no_powers_matches_padded_powers(self):
+        # Give every padded slot a nonzero bias so a missing mask is easy to catch.
+        with torch.no_grad():
+            self.encoder.power_encoder.power_mlp[-1].bias.fill_(1)
+        stats = torch.rand(1, 12)
+        none = self.encoder(stats, torch.zeros(1, 1, 0, dtype=torch.long),
+                            torch.zeros(1, 1, 0))
+        padded = self.encoder(stats, torch.zeros(1, 1, 3, dtype=torch.long),
+                              torch.zeros(1, 1, 3))
+        torch.testing.assert_close(none, padded)
+
+    def test_stats_power_type_and_amount_all_matter(self):
+        def encode(stat, power, amount):
+            return self.encoder(torch.full((1, 12), stat), torch.tensor([[[power]]]),
+                                torch.tensor([[[amount]]]))
+        base = encode(0.5, self.strength, 2.0)
+        for changed in (encode(0.6, self.strength, 2.0), encode(0.5, self.weak, 2.0),
+                        encode(0.5, self.strength, 3.0)):
+            self.assertFalse(torch.allclose(base, changed))
+
+    def test_player_and_enemies_train_the_same_power_weights(self):
+        table = self.enemies.power_encoder.power.weight
+        self.assertIs(self.encoder.power_encoder.power.weight, table)
+        self.encoder(torch.rand(1, 12), torch.tensor([[[self.strength]]]),
+                     torch.ones(1, 1, 1)).square().sum().backward()
+        from_player = table.grad.clone()
+        self.assertGreater(from_player[self.strength].abs().sum().item(), 0)
+        vectors, _ = self.enemies(**encode_enemies(self.battles, self.vocab))
+        vectors.square().sum().backward()
+        self.assertFalse(torch.equal(table.grad[self.strength],
+                                     from_player[self.strength]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,8 @@
-"""Numerical player features for a combat decision."""
+"""Turn the player's numbers and powers into one 64-number vector."""
 import math
+
+import torch
+from torch import nn
 
 
 def calculate_incoming_damage(enemies):
@@ -36,3 +39,19 @@ def player_features(hp, max_hp, block, energy, max_energy, gold,
         act / 3,
         floor / 50,
     ]
+
+
+class PlayerEncoder(nn.Module):
+    """Encode the player with the same PowerEncoder the enemies use."""
+
+    def __init__(self, power_encoder):
+        super().__init__()
+        self.power_encoder = power_encoder
+        self.project = nn.Linear(12 + 16, 64)
+
+    def forward(self, player_stats, power_ids, power_amounts):
+        # The player counts as one creature, so power inputs are [batch, 1, powers].
+        powers = self.power_encoder(power_ids, power_amounts)  # [batch, 1, 16]
+        powers = powers.squeeze(1)                             # [batch, 16]
+        features = torch.cat([player_stats, powers], dim=-1)   # [batch, 28]
+        return self.project(features)                          # [batch, 64]
