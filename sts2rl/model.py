@@ -28,3 +28,30 @@ class CombatTransformer(nn.Module):
         # Our masks say True for real. PyTorch wants True for padding.
         out = self.transformer(everything, src_key_padding_mask=~mask)
         return out.masked_fill(~mask.unsqueeze(-1), 0), mask
+
+
+class MoveScorer(nn.Module):
+    """Give every legal move one score from its card and its target."""
+
+    def __init__(self):
+        super().__init__()
+        self.score = nn.Sequential(
+            nn.Linear(64 + 64, 64),
+            nn.ReLU(),
+            nn.Linear(64, 1),
+        )
+
+    def forward(self, out, card_pos, target_pos, move_mask):
+        """Return [batch, moves] scores. Positions index the transformer's vectors.
+
+        Position 0 is the player. It stands in for a missing card or target, so
+        End turn is (0, 0) and Defend is (its card, 0).
+        """
+        fights = torch.arange(out.shape[0], device=out.device).unsqueeze(1)
+        cards = out[fights, card_pos]                    # [batch, moves, 64]
+        targets = out[fights, target_pos]                # [batch, moves, 64]
+
+        pair = torch.cat([cards, targets], dim=2)        # [batch, moves, 128]
+        scores = self.score(pair).squeeze(-1)            # [batch, moves]
+        # Softmax gives minus infinity a chance of exactly 0. Any other number leaks.
+        return scores.masked_fill(~move_mask, float("-inf"))
