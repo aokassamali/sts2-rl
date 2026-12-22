@@ -2,6 +2,10 @@
 import torch
 from torch import nn
 
+from sts2rl.encoding.cards import CardEncoder
+from sts2rl.encoding.enemies import EnemyEncoder
+from sts2rl.encoding.player import PlayerEncoder
+
 
 class CombatTransformer(nn.Module):
     """Let the player, cards and enemies in each fight look at each other."""
@@ -73,3 +77,24 @@ class ValueHead(nn.Module):
         # The player is the one slot that is never padding.
         player = out[:, 0]                       # [batch, 64]
         return self.value(player).squeeze(-1)    # [batch]
+
+
+class CombatNet(nn.Module):
+    """The whole network: encoders, transformer, move scorer and value head."""
+
+    def __init__(self, card_vocab, enemy_vocab):
+        super().__init__()
+        self.cards = CardEncoder(card_vocab)
+        self.enemies = EnemyEncoder(enemy_vocab)
+        self.player = PlayerEncoder(self.enemies.power_encoder)
+        self.transformer = CombatTransformer()
+        self.scorer = MoveScorer()
+        self.value = ValueHead()
+
+    def forward(self, obs):
+        """Take an observation from FightSim. Return [batch, moves] scores and [batch] guesses."""
+        cards, card_mask = self.cards(*obs.cards)
+        enemies, enemy_mask = self.enemies(**obs.enemies)
+        player = self.player(*obs.player)
+        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask)
+        return self.scorer(out, *obs.moves), self.value(out)
