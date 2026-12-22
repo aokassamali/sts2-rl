@@ -2,6 +2,11 @@
 import torch
 
 
+# How much each piece counts next to ppo_loss. Common PPO starting points.
+VALUE_WEIGHT = 0.5
+ENTROPY_WEIGHT = 0.01
+
+
 def value_loss(guesses, reward):
     """Average squared gap between the value head's guesses and what happened.
 
@@ -40,3 +45,8 @@ def entropy(chances):
     # Fake moves have a chance of 0, and 0 * log(0) is nan.
     logged = torch.log(chances.clamp(min=1e-9))
     return -(chances * logged).sum(dim=1).mean()
+
+
+def total_loss(ppo, value, unsure):
+    """Combine the three pieces. Entropy is subtracted because we want it to go up."""
+    return ppo + VALUE_WEIGHT * value - ENTROPY_WEIGHT * unsure

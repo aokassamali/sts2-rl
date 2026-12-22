@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from sts2rl.loss import entropy, policy_loss, ppo_loss, value_loss
+from sts2rl.loss import entropy, policy_loss, ppo_loss, total_loss, value_loss
 
 
 class ValueLossTests(unittest.TestCase):
@@ -85,6 +85,14 @@ class EntropyTests(unittest.TestCase):
         result.backward()
         self.assertTrue(torch.isfinite(padded.grad).all())
         self.assertEqual(padded.grad[0, 2].item(), 0)
+
+
+class TotalLossTests(unittest.TestCase):
+    def test_weights_and_signs(self):
+        self.assertAlmostEqual(total_loss(-0.152, 0.1201, 0.777), -0.0997, places=4)
+        base = total_loss(0, 1, 1)
+        self.assertGreater(total_loss(0, 2, 1), base)  # Worse guesses cost more.
+        self.assertLess(total_loss(0, 1, 2), base)     # Staying unsure costs less.
 
 
 if __name__ == "__main__":
