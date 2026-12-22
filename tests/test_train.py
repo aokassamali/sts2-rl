@@ -43,6 +43,20 @@ class TrainStepTests(unittest.TestCase):
 
 @unittest.skipUnless(BENCH.is_file(), "Build Sts2Bench with bash scripts/setup_sim.sh")
 class CombatNetTests(unittest.TestCase):
+    def test_the_draw_pile_changes_the_scores_and_the_guess(self):
+        torch.manual_seed(0)
+        with FightSim(["SLIMES_NORMAL"], slots=1) as sim:
+            network = CombatNet(sim.card_vocab, sim.enemy_vocab)
+            obs = sim.reset()
+        scores, guess = network(obs)
+        draw = obs.copies[0, 0]
+        self.assertEqual(draw.sum(), 5)
+        draw[:2] = draw[:2].flip(0)    # Same number of cards, but not the same ones.
+        changed, new_guess = network(obs)
+        legal = obs.moves[2]
+        self.assertFalse(torch.allclose(scores[legal], changed[legal]))
+        self.assertNotEqual(guess.item(), new_guess.item())
+
     def test_learns_a_few_real_moves(self):
         torch.manual_seed(0)
         with FightSim(["SLIMES_NORMAL", "SHRINKER_BEETLE_WEAK"], slots=8) as sim:

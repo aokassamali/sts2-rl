@@ -4,11 +4,12 @@ from torch import nn
 
 from sts2rl.encoding.cards import CardEncoder
 from sts2rl.encoding.enemies import EnemyEncoder
+from sts2rl.encoding.piles import PileEncoder
 from sts2rl.encoding.player import PlayerEncoder
 
 
 class CombatTransformer(nn.Module):
-    """Let the player, cards and enemies in each fight look at each other."""
+    """Let the player, cards, enemies and piles in each fight look at each other."""
 
     def __init__(self):
         super().__init__()
@@ -19,15 +20,18 @@ class CombatTransformer(nn.Module):
             layer, num_layers=2, enable_nested_tensor=False
         )
 
-    def forward(self, player, cards, card_mask, enemies, enemy_mask):
-        """Return [batch, 1 + cards + enemies, 64] and a mask of the real entries."""
+    def forward(self, player, cards, card_mask, enemies, enemy_mask, piles):
+        """Return [batch, 1 + cards + enemies + 3, 64] and a mask of the real entries."""
         player = player.unsqueeze(1)                             # [batch, 1, 64]
-        everything = torch.cat([player, cards, enemies], dim=1)
+        # Moves find cards and enemies by position, so the piles go last.
+        everything = torch.cat([player, cards, enemies, piles], dim=1)
 
         # Masks must be joined in the same order as the vectors.
         player_mask = torch.ones(player.shape[0], 1, dtype=torch.bool,
                                  device=player.device)
-        mask = torch.cat([player_mask, card_mask, enemy_mask], dim=1)
+        # An empty pile is still real: it says a reshuffle is coming.
+        pile_mask = torch.ones(piles.shape[0], 3, dtype=torch.bool, device=piles.device)
+        mask = torch.cat([player_mask, card_mask, enemy_mask, pile_mask], dim=1)
 
         # Our masks say True for real. PyTorch wants True for padding.
         out = self.transformer(everything, src_key_padding_mask=~mask)
@@ -87,6 +91,7 @@ class CombatNet(nn.Module):
         self.cards = CardEncoder(card_vocab)
         self.enemies = EnemyEncoder(enemy_vocab)
         self.player = PlayerEncoder(self.enemies.power_encoder)
+        self.piles = PileEncoder()
         self.transformer = CombatTransformer()
         self.scorer = MoveScorer()
         self.value = ValueHead()
@@ -103,5 +108,7 @@ class CombatNet(nn.Module):
         player = self.player(*obs.player)
         player = player + obs.choosing.unsqueeze(1) * self.asked_by(obs.source)
         cards = cards + self.zone(obs.zone) + obs.picked.unsqueeze(2) * self.picked
-        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask)
+        pile_cards, _ = self.cards(*obs.piles)
+        piles = self.piles(pile_cards, obs.copies)
+        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles)
         return self.scorer(out, *obs.moves), self.value(out)

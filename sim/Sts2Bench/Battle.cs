@@ -20,6 +20,8 @@ sealed class Battle : ICardSelectionDecisionSource
     private readonly RunState run;
     private readonly Player player;
     private readonly CombatRoom room;
+    private readonly Catalog.Preview preview = new();
+    private readonly SortedDictionary<Catalog.Face, int[]> piles = new();
     private readonly List<(CardModel? Card, Creature? Target)> moves = new();
     private TaskCompletionSource<Choice> pending = new();
     private Task action;
@@ -115,10 +117,33 @@ sealed class Battle : ICardSelectionDecisionSource
     public void Result(Frame frame, int row, int outcome) =>
         frame.Result(row, outcome, player.Creature, room.Engine.State.RoundNumber, decisions);
 
+    private void WritePiles(Frame frame, int row, PlayerCombatState combat)
+    {
+        piles.Clear();
+        Count(combat.DrawPile, 0);
+        Count(combat.DiscardPile, 1);
+        Count(combat.ExhaustPile, 2);
+        int col = 0;
+        foreach (var (card, counts) in piles) frame.PileCard(row, col++, card, counts);
+
+        void Count(CardPile pile, int index)
+        {
+            foreach (var card in pile.Cards)
+            {
+                var face = preview.Read(card);
+                if (!piles.TryGetValue(face, out var counts)) piles[face] = counts = new int[3];
+                counts[index]++;
+            }
+        }
+    }
+
     public void Observe(Frame frame, int row)
     {
         var state = room.Engine.State;
-        var hand = player.PlayerCombatState!.Hand.Cards;
+        var combat = player.PlayerCombatState!;
+        var hand = combat.Hand.Cards;
+        preview.Clear();
+        WritePiles(frame, row, combat);
         var choice = pending.Task.IsCompleted ? pending.Task.Result : null;
         frame.Player(row, player, run, state.RoundNumber);
         var enemies = CombatView.LivingEnemies(state).ToArray();
@@ -136,7 +161,7 @@ sealed class Battle : ICardSelectionDecisionSource
             frame.Picks[row, 1] = choice.Request.MaxCount;
             if (choice.Request.Source is CardModel source) frame.Source[row] = Catalog.Card[source.Id];
             cards = hand.Concat(choice.Request.Candidates.Where(c => !hand.Contains(c))
-                .OrderBy(c => c.Id).ThenBy(c => c.CurrentUpgradeLevel)).ToArray();
+                .OrderBy(preview.Read)).ToArray();
         }
 
         IReadOnlyList<Creature>? hittable = null;
@@ -145,7 +170,7 @@ sealed class Battle : ICardSelectionDecisionSource
             var card = cards[i];
             bool playable = i < hand.Count && card.CanPlay(out _);
             bool picked = choice?.Picks.Contains(card) ?? false;
-            frame.Card(row, i, card, i < hand.Count, playable, picked);
+            frame.Card(row, i, preview.Read(card), i < hand.Count, playable, picked);
             if (choice != null)
             {
                 if (!picked && choice.Request.Candidates.Contains(card)) Add(null);

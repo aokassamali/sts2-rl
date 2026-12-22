@@ -18,6 +18,7 @@ from sts2rl.encoding.vocab import build_card_vocabs, build_vocab
 
 BENCH = Path(__file__).resolve().parents[1] / "sim/Sts2Bench/bin/Release/net9.0/Sts2Bench.dll"
 CARDS = ("card_ids", "types", "targets", "numbers", "effect_ids", "amounts")
+PILES = tuple("pile_" + name for name in CARDS)
 ENEMIES = ("enemy_ids", "enemy_stats", "intent_ids", "intent_damage", "intent_hits",
            "power_ids", "power_amounts")
 MOVES = ("card_pos", "target_pos", "move_mask")
@@ -34,6 +35,8 @@ class Observation:
     zone: torch.Tensor
     picked: torch.Tensor
     picks: torch.Tensor
+    piles: tuple
+    copies: torch.Tensor
 
     def to(self, device):
         def group(values):
@@ -42,7 +45,7 @@ class Observation:
         return Observation(group(self.cards), {k: v.to(device) for k, v in self.enemies.items()},
                            group(self.player), group(self.moves), self.choosing.to(device),
                            self.source.to(device), self.zone.to(device), self.picked.to(device),
-                           self.picks.to(device))
+                           self.picks.to(device), group(self.piles), self.copies.to(device))
 
 
 def _observation(data):
@@ -57,7 +60,8 @@ def _observation(data):
               tensor("player_power_amounts"))
     return Observation(tuple(map(tensor, CARDS)), {k: tensor(k) for k in ENEMIES}, player,
                        tuple(map(tensor, MOVES)), tensor("choosing"), tensor("source"),
-                       tensor("zone"), tensor("picked"), tensor("picks"))
+                       tensor("zone"), tensor("picked"), tensor("picks"),
+                       tuple(map(tensor, PILES)), tensor("copies"))
 
 
 class Result(NamedTuple):

@@ -49,16 +49,36 @@ sealed class Layout
     }
 }
 
+sealed class CardArrays(Layout layout, int n, int cards, string prefix)
+{
+    private readonly long[,] cardIds = layout.Add(prefix + "card_ids", new long[n, cards]);
+    private readonly long[,] types = layout.Add(prefix + "types", new long[n, cards]);
+    private readonly long[,] targets = layout.Add(prefix + "targets", new long[n, cards]);
+    private readonly float[,,] numbers = layout.Add(prefix + "numbers", new float[n, cards, 3]);
+    private readonly long[,,] effectIds = layout.Add(prefix + "effect_ids", new long[n, cards, 5]);
+    private readonly float[,,] amounts = layout.Add(prefix + "amounts", new float[n, cards, 5]);
+
+    public void Write(int row, int col, Catalog.Face face, bool playable = false)
+    {
+        var card = face.Card;
+        cardIds[row, col] = card.Id;
+        types[row, col] = card.Type;
+        targets[row, col] = card.Target;
+        numbers[row, col, 0] = card.Cost;
+        numbers[row, col, 1] = card.Upgraded ? 1 : 0;
+        numbers[row, col, 2] = playable ? 1 : 0;
+        for (int i = 0; i < face.Effects.Length; i++)
+            (effectIds[row, col, i], amounts[row, col, i]) = face.Effects[i];
+    }
+}
+
 sealed class Frame(Layout layout, int n, int cards)
 {
-    public const int Enemies = 6, Intents = 4, Powers = 12;
+    public const int Enemies = 6, Intents = 4, Powers = 12, PileCards = 40;
 
-    private readonly long[,] cardIds = layout.Add("card_ids", new long[n, cards]);
-    private readonly long[,] types = layout.Add("types", new long[n, cards]);
-    private readonly long[,] targets = layout.Add("targets", new long[n, cards]);
-    private readonly float[,,] numbers = layout.Add("numbers", new float[n, cards, 3]);
-    private readonly long[,,] effectIds = layout.Add("effect_ids", new long[n, cards, 5]);
-    private readonly float[,,] amounts = layout.Add("amounts", new float[n, cards, 5]);
+    private readonly CardArrays hand = new(layout, n, cards, "");
+    private readonly CardArrays piles = new(layout, n, PileCards, "pile_");
+    private readonly float[,,] copies = layout.Add("copies", new float[n, 3, PileCards]);
     private readonly long[,] enemyIds = layout.Add("enemy_ids", new long[n, Enemies]);
     private readonly float[,,] enemyStats = layout.Add("enemy_stats", new float[n, Enemies, 3]);
     private readonly long[,,] intentIds = layout.Add("intent_ids", new long[n, Enemies, Intents]);
@@ -80,18 +100,19 @@ sealed class Frame(Layout layout, int n, int cards)
     private readonly int[,] result = layout.Add("result", new int[n, 5]);
     private readonly byte[,] error = layout.Add("error", new byte[n, 1024]);
 
-    public void Card(int row, int col, CardModel card, bool inHand, bool playable, bool selected)
+    public void Card(int row, int col, Catalog.Face card, bool inHand, bool playable, bool selected)
     {
         if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
-        cardIds[row, col] = Catalog.Card[card.Id];
-        types[row, col] = Catalog.Type[card.Type];
-        targets[row, col] = Catalog.Target[card.TargetType];
-        numbers[row, col, 0] = CombatView.Cost(card);
-        numbers[row, col, 1] = card.IsUpgraded ? 1 : 0;
-        numbers[row, col, 2] = playable ? 1 : 0;
-        Catalog.WriteEffects(card, row, col, effectIds, amounts);
+        hand.Write(row, col, card, playable);
         zone[row, col] = inHand ? 1 : 2;
         picked[row, col] = selected;
+    }
+
+    public void PileCard(int row, int col, Catalog.Face card, int[] counts)
+    {
+        if (col >= PileCards) throw new InvalidOperationException($"More than {PileCards} different pile cards");
+        piles.Write(row, col, card);
+        for (int i = 0; i < counts.Length; i++) copies[row, i, col] = counts[i];
     }
 
     public void Move(int row, int index, int card, int enemy)

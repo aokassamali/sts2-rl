@@ -7,6 +7,7 @@ import torch
 
 from sts2rl.encoding.cards import CardEncoder, encode_hands
 from sts2rl.encoding.enemies import EnemyEncoder, encode_enemies
+from sts2rl.encoding.piles import PileEncoder
 from sts2rl.encoding.player import PlayerEncoder, calculate_incoming_damage, player_features
 from sts2rl.model import CombatTransformer, MoveScorer
 from sts2rl.sim import BENCH, FightSim
@@ -42,6 +43,12 @@ class FightSimTests(unittest.TestCase):
             obs = sim.reset().to("cpu")
             for actual, expected in zip(obs.cards, encode_hands([hand, hand], sim.card_vocab)):
                 self.assert_padded(actual, expected)
+            draw = [dict(c, can_play=False) for c in (defend, strike)]
+            for actual, expected in zip(obs.piles, encode_hands([draw, draw], sim.card_vocab), strict=True):
+                self.assertEqual(actual.shape[:2], (2, 40))
+                self.assert_padded(actual, expected)
+            self.assertEqual(obs.copies.shape, (2, 3, 40))
+            self.assert_padded(obs.copies, torch.tensor([[[1., 4.]]] * 2))
             for k, expected in encode_enemies([slimes, [boss]], sim.enemy_vocab).items():
                 self.assert_padded(obs.enemies[k], expected)
             stats = [player_features(80, 80, 0, 3, 3, 99, 1, 0, 1, 1, calculate_incoming_damage(es))
@@ -50,10 +57,12 @@ class FightSimTests(unittest.TestCase):
             self.assertEqual(obs.player[1].shape[:2], (2, 1))
 
             enemy_encoder = EnemyEncoder(sim.enemy_vocab)
-            cards, cm = CardEncoder(sim.card_vocab)(*obs.cards)
+            card_encoder = CardEncoder(sim.card_vocab)
+            cards, cm = card_encoder(*obs.cards)
             enemies, em = enemy_encoder(**obs.enemies)
             player = PlayerEncoder(enemy_encoder.power_encoder)(*obs.player)
-            out, _ = CombatTransformer()(player, cards, cm, enemies, em)
+            piles = PileEncoder()(card_encoder(*obs.piles)[0], obs.copies)
+            out, _ = CombatTransformer()(player, cards, cm, enemies, em, piles)
             scores = MoveScorer()(out, *obs.moves)
             card, target, mask = obs.moves
             self.assertTrue(torch.equal(scores.isfinite(), mask))
@@ -67,6 +76,58 @@ class FightSimTests(unittest.TestCase):
             self.assertEqual(obs.enemies["enemy_ids"][0].count_nonzero(), 4)
             self.assertEqual(new.enemies["enemy_ids"][0].count_nonzero(), 3)
             self.assertEqual(new.enemies["enemy_ids"][0, 2], obs.enemies["enemy_ids"][0, 3])
+
+    def test_piles_ignore_draw_order(self):
+        fights = [(BOSS, seed, 80) for seed in ("4", "87")]
+        with FightSim([], slots=2, fights=fights) as sim:
+            obs = sim.reset()
+            for array in (*obs.cards, *obs.piles, obs.copies):
+                self.assertTrue(torch.equal(array[0], array[1]))
+            ids = sim.card_vocab["card"]
+            deck = [ids["CARD.STRIKE_IRONCLAD"]] * 5 + [ids["CARD.DEFEND_IRONCLAD"]] * 4 + [ids["CARD.BASH"]]
+            hand = obs.cards[0][0, :5].tolist()
+            draw = obs.piles[0][0].repeat_interleave(obs.copies[0, 0].long()).tolist()
+            self.assertCountEqual(hand + draw, deck)
+
+            # Drawing the rest of the deck reveals two different orders.
+            obs, _ = sim.step([0, 0])
+            self.assertFalse(torch.equal(*obs.cards[0]))
+            discard = obs.piles[0][0].repeat_interleave(obs.copies[0, 1].long()).tolist()
+            self.assertCountEqual(discard, hand)
+            self.assertEqual(obs.copies.sum(dim=2).tolist(), [[0, 5, 0]] * 2)
+
+    def test_exhaust_and_changed_damage(self):
+        fights = [(BOSS, "0", 80, [card] * 10) for card in ("CARD.OFFERING", "CARD.RAMPAGE")]
+        with FightSim([], slots=2, fights=fights) as sim:
+            sim.reset()
+            obs, _ = sim.step([1, 1])
+            ids = sim.card_vocab["card"]
+            self.assert_padded(obs.piles[0], torch.tensor([[ids["CARD.OFFERING"], 0],
+                                                           [ids["CARD.RAMPAGE"]] * 2]))
+            self.assert_padded(obs.copies, torch.tensor([[[2., 0.], [0., 0.], [1., 0.]],
+                                                         [[5., 0.], [0., 1.], [0., 0.]]]))
+            self.assertEqual(obs.piles[5][1, :2, 0].tolist(), [10, 15])
+
+    def test_discard_choice(self):
+        with FightSim([], slots=1, fights=[(BOSS, "0", 80, ["CARD.HEADBUTT"] * 10)]) as sim:
+            sim.reset()
+            sim.step([0])
+            obs, _ = sim.step([1])
+            self.assertTrue(obs.choosing[0])
+            # Five offered discards still count. The Headbutt in play doesn't.
+            self.assertEqual(obs.zone[0, :9].tolist(), [1] * 4 + [2] * 5)
+            self.assertEqual(obs.copies[0].sum(dim=1).tolist(), [0, 5, 0])
+
+    def test_pile_overflow(self):
+        def fights():
+            yield BOSS, "0", 80, [card for card, _ in sim.ironclad[:46]]
+
+        with FightSim([], slots=1, fights=fights()) as sim:
+            obs = sim.reset()
+            self.assertFalse(obs.copies.any())
+            _, (r,) = sim.step([0])
+            self.assertEqual((r.outcome, r.decisions), (4, 0))
+            self.assertIn("InvalidOperationException: More than 40 different pile cards", r.error)
 
     def test_default_sequence_and_shrink(self):
         groups = ["SHRINKER_BEETLE_WEAK", SLIMES]

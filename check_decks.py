@@ -145,7 +145,7 @@ def replay(sim, obs, fight, labels, names):
                             for e in saved["enemies"]]
         effects = [{k: v for k, v in c.pop("effects").items() if v} for c in saved["hand"]]
         actual = state(obs, labels, names)
-        difference = first_difference({k: saved[k] for k in actual}, actual)
+        difference = first_difference(saved, actual)
         if difference:
             return None, (number, "%s: real=%s sim=%s" % difference)
         shown = hand_effects(obs, labels, len(effects))

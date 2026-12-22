@@ -48,22 +48,50 @@ static class Catalog
         powers = Powers.Select(p => p.Id.ToString()),
     };
 
-    public static void WriteEffects(CardModel card, int row, int col, long[,,] ids, float[,,] amounts)
+    public readonly record struct Face((int Id, int Type, int Target, int Cost, bool Upgraded) Card,
+                                       (int Id, float Amount)[] Effects) : IComparable<Face>
     {
-        int pos = 0;
-        foreach (string key in CardEffects[card.Id])
+        public int CompareTo(Face other)
         {
-            decimal value = (decimal)CardFaceBaseValues.Get(card, key);
-            // Match the CLI hand preview, before any enemy is targeted.
-            if (card.CombatState is { } state)
+            int order = Card.CompareTo(other.Card);
+            return order != 0 ? order : Effects.AsSpan().SequenceCompareTo(other.Effects);
+        }
+    }
+
+    // Share hooks across copies in one decision. Base values can change independently of upgrades.
+    public sealed class Preview
+    {
+        private readonly Dictionary<(int Id, int Cost, bool Upgraded, string Key, decimal Base), int> cache = new();
+
+        public void Clear() => cache.Clear();
+
+        public Face Read(CardModel card)
+        {
+            int id = Card[card.Id], cost = CombatView.Cost(card);
+            var keys = CardEffects[card.Id];
+            var effects = new (int, float)[keys.Length];
+            for (int i = 0; i < keys.Length; i++)
             {
-                if (key == "Damage" && card.Type == CardType.Attack)
-                    value = Hook.ModifyDamage(state, null, card.Owner.Creature, value, ValueProp.Move, card, null, out _);
-                if (key == "Block")
-                    value = Hook.ModifyBlock(state, card.Owner.Creature, value, ValueProp.Move, card, null, out _);
+                string key = keys[i];
+                decimal value = (decimal)CardFaceBaseValues.Get(card, key);
+                bool damage = key == "Damage" && card.Type == CardType.Attack;
+                if ((damage || key == "Block") && card.CombatState is { } state)
+                {
+                    var input = (id, cost, card.IsUpgraded, key, value);
+                    bool share = card.Enchantments.Count == 0;
+                    if (share && cache.TryGetValue(input, out int amount)) value = amount;
+                    else
+                    {
+                        var hero = card.Owner.Creature;
+                        value = damage
+                            ? Hook.ModifyDamage(state, null, hero, value, ValueProp.Move, card, null, out _)
+                            : Hook.ModifyBlock(state, hero, value, ValueProp.Move, card, null, out _);
+                        if (share) cache[input] = (int)value;
+                    }
+                }
+                effects[i] = (Effect[key], (int)value);
             }
-            ids[row, col, pos] = Effect[key];
-            amounts[row, col, pos++] = (int)value;
+            return new Face((id, Type[card.Type], Target[card.TargetType], cost, card.IsUpgraded), effects);
         }
     }
 }
