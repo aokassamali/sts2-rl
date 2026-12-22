@@ -80,7 +80,7 @@ class EnemyTests(unittest.TestCase):
         # Give every padded slot a nonzero bias so a missing mask is easy to catch.
         with torch.no_grad():
             self.encoder.intent_mlp[-1].bias.fill_(1)
-            self.encoder.power_mlp[-1].bias.fill_(1)
+            self.encoder.power_encoder.power_mlp[-1].bias.fill_(1)
             self.encoder.project.bias.fill_(1)
         little = [slime()]
         large = [slime(intents=[MULTI, DEBUFF], powers=[STRENGTH]), slime()]
@@ -108,7 +108,8 @@ class EnemyTests(unittest.TestCase):
         enemies = [slime(), slime(intents=[MULTI], powers=[STRENGTH])]
         vectors, _ = self.encoder(**encode_enemies([enemies, []], self.vocab))
         vectors.square().mean().backward()
-        for table in (self.encoder.enemy, self.encoder.intent, self.encoder.power):
+        for table in (self.encoder.enemy, self.encoder.intent,
+                      self.encoder.power_encoder.power):
             grad = table.weight.grad
             self.assertTrue(torch.isfinite(grad).all())
             self.assertGreater(grad[2:].abs().sum().item(), 0)

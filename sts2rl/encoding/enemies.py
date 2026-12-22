@@ -83,6 +83,29 @@ def encode_enemies(battles, vocab):
     }
 
 
+class PowerEncoder(nn.Module):
+    """Turn each creature's powers into 16 numbers. The player can share it."""
+
+    def __init__(self, vocab):
+        super().__init__()
+        self.power = nn.Embedding(len(vocab["power"]), 8, padding_idx=0)
+        self.power_mlp = nn.Sequential(
+            nn.Linear(9, 32), nn.ReLU(), nn.Linear(32, 16)
+        )
+
+    def forward(self, power_ids, power_amounts):
+        # [batch, creatures, powers] in, [batch, creatures, 16] out.
+        power_mask = power_ids != 0
+        power_features = torch.cat([
+            self.power(power_ids),
+            power_amounts.unsqueeze(-1),
+        ], dim=-1)
+        power_vectors = self.power_mlp(power_features)
+        power_vectors = power_vectors * power_mask.unsqueeze(-1)
+        pooled_powers = power_vectors.sum(dim=2)
+        return pooled_powers
+
+
 class EnemyEncoder(nn.Module):
     """Share the same weights across all enemies, keeping their slots separate."""
 
@@ -93,10 +116,7 @@ class EnemyEncoder(nn.Module):
         self.intent_mlp = nn.Sequential(
             nn.Linear(10, 32), nn.ReLU(), nn.Linear(32, 16)
         )
-        self.power = nn.Embedding(len(vocab["power"]), 8, padding_idx=0)
-        self.power_mlp = nn.Sequential(
-            nn.Linear(9, 32), nn.ReLU(), nn.Linear(32, 16)
-        )
+        self.power_encoder = PowerEncoder(vocab)
         self.project = nn.Linear(32 + 16 + 16 + 3, 64)
 
     def forward(self, *, enemy_ids, enemy_stats, intent_ids, intent_damage,
@@ -113,14 +133,7 @@ class EnemyEncoder(nn.Module):
         intent_vectors = intent_vectors * intent_mask.unsqueeze(-1)
         pooled_intents = intent_vectors.sum(dim=2)
 
-        power_mask = power_ids != 0
-        power_features = torch.cat([
-            self.power(power_ids),
-            power_amounts.unsqueeze(-1),
-        ], dim=-1)
-        power_vectors = self.power_mlp(power_features)
-        power_vectors = power_vectors * power_mask.unsqueeze(-1)
-        pooled_powers = power_vectors.sum(dim=2)
+        pooled_powers = self.power_encoder(power_ids, power_amounts)
 
         # An enemy with no intents or powers still has its own slot.
         enemy_mask = enemy_ids != 0
