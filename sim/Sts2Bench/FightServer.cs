@@ -1,0 +1,137 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using Sts2Sim.Core.Content;
+using Sts2Sim.Core.Models;
+
+static class FightServer
+{
+    // A command byte (0 reset, 1 step), then per slot four int32 values
+    // (move, encounter index, HP, seed length) and a padded UTF-8 seed.
+    private const int SeedBytes = 128;
+    private const int RequestBytes = 16 + SeedBytes;
+
+    public static int Run(string[] args)
+    {
+        using var output = Console.OpenStandardOutput();
+        Console.SetOut(Console.Error);
+        int slots = 64, threads = 1, cards = 10, cap = 1000;
+        bool random = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string flag = args[i];
+            if (flag == "--random-loadout") { random = true; continue; }
+            if (++i == args.Length || !int.TryParse(args[i], out int n) || n <= 0)
+                throw new ArgumentException($"Expected a positive integer for {flag}");
+            switch (flag)
+            {
+                case "--slots": slots = n; break;
+                case "--threads": threads = n; break;
+                case "--max-cards": cards = n; break;
+                case "--max-decisions": cap = n; break;
+                default: throw new ArgumentException($"Unknown option {flag}");
+            }
+        }
+
+        ModelDb.Init(ContentRegistry.AllTypes);
+        var encounters = Encounter.Find("ALL", withPlayer: false).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
+        var layout = new Layout();
+        var frame = new Frame(layout, slots, cards);
+        output.Write(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            catalog = Catalog.Describe(), encounters = encounters.Select(e => e.Id),
+            arrays = layout.Describe(), seed_bytes = SeedBytes,
+        }));
+        output.WriteByte((byte)'\n');
+
+        using var input = Console.OpenStandardInput();
+        var request = new byte[slots * RequestBytes];
+        var buffer = new byte[layout.Size];
+        var battles = new Battle?[slots];
+        var startErrors = new Exception?[slots];
+        int command = 0;
+        using var barrier = new Barrier(threads);
+        var workers = Enumerable.Range(1, threads - 1).Select(id => new Thread(() =>
+        {
+            while (true)
+            {
+                barrier.SignalAndWait();
+                if (command < 0) return;
+                Work(id);
+                barrier.SignalAndWait();
+            }
+        })).ToArray();
+        foreach (var worker in workers) worker.Start();
+        try
+        {
+            while ((command = input.ReadByte()) >= 0)
+            {
+                input.ReadExactly(request);
+                if (threads > 1) barrier.SignalAndWait();
+                Work(0);
+                if (threads > 1) barrier.SignalAndWait();
+                layout.Write(output, buffer);
+            }
+        }
+        catch (EndOfStreamException) { }
+        finally
+        {
+            command = -1;
+            if (threads > 1) barrier.SignalAndWait();
+            foreach (var worker in workers) worker.Join();
+        }
+        return 0;
+
+        void Work(int worker)
+        {
+            for (int row = worker; row < slots; row += threads)
+            {
+                var data = request.AsSpan(row * RequestBytes, RequestBytes);
+                var previous = command == 1 ? battles[row] : null;
+                var error = command == 1 ? startErrors[row] : null;
+                int outcome = 0;
+                if (previous != null && error == null)
+                {
+                    try
+                    {
+                        outcome = previous.Step(BinaryPrimitives.ReadInt32LittleEndian(data), cap);
+                        if (outcome == 0) previous.Observe(frame, row);
+                    }
+                    catch (Exception ex)
+                    {
+                        layout.ClearRow(row);
+                        error = ex;
+                    }
+                }
+                if (command == 0 || outcome != 0 || error != null) Start(row, data);
+                if (battles[row] == null || startErrors[row] != null) frame.MoveMask[row, 0] = true;
+                previous?.Result(frame, row, outcome);
+                if (error != null) frame.Error(row, error);
+            }
+        }
+
+        void Start(int row, ReadOnlySpan<byte> data)
+        {
+            battles[row] = null;
+            startErrors[row] = null;
+            int index = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
+            if (index == -1) return;
+            try
+            {
+                int hp = BinaryPrimitives.ReadInt32LittleEndian(data[8..]);
+                int length = BinaryPrimitives.ReadInt32LittleEndian(data[12..]);
+                string seed = Encoding.UTF8.GetString(data.Slice(16, length));
+                var next = new Battle(encounters[index], seed, hp, random);
+                battles[row] = next;
+                next.Observe(frame, row);
+            }
+            catch (Exception ex)
+            {
+                // The preceding result still belongs to this frame. Collect the failed
+                // opening with move 0 on the next step, just like a zero-decision win.
+                layout.ClearRow(row);
+                startErrors[row] = ex;
+            }
+        }
+    }
+}

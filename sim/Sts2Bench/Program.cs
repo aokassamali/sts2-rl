@@ -4,6 +4,9 @@ using Sts2Sim.Core.Content;
 using Sts2Sim.Core.Models;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--serve", ..])
+    return FightServer.Run(args[1..]);
+
 if (args is ["--replay", var path])
 {
     ModelDb.Init(ContentRegistry.AllTypes);

@@ -1,0 +1,155 @@
+"""Integration tests for the locally built server."""
+import os
+import unittest
+
+import numpy as np
+import torch
+
+from sts2rl.encoding.cards import CardEncoder, encode_hands
+from sts2rl.encoding.enemies import EnemyEncoder, encode_enemies
+from sts2rl.encoding.player import PlayerEncoder, calculate_incoming_damage, player_features
+from sts2rl.model import CombatTransformer, MoveScorer
+from sts2rl.sim import BENCH, FightSim
+
+
+SLIMES = "SLIMES_NORMAL"
+BOSS = "LAGAVULIN_MATRIARCH_BOSS"
+
+
+@unittest.skipUnless(BENCH.is_file(), "Build Sts2Bench with bash scripts/setup_sim.sh")
+class FightSimTests(unittest.TestCase):
+    def assert_padded(self, actual, expected):
+        padded = torch.zeros(actual.shape, dtype=expected.dtype)
+        padded[tuple(slice(n) for n in expected.shape)] = expected
+        torch.testing.assert_close(actual, padded, rtol=0, atol=0)
+
+    def test_encoders_and_moves(self):
+        strike = dict(id="CARD.STRIKE_IRONCLAD", type="Attack", target_type="AnyEnemy",
+                      cost=1, upgraded=False, can_play=True, stats={"damage": 6})
+        defend = dict(strike, id="CARD.DEFEND_IRONCLAD", type="Skill", target_type="Self",
+                      stats={"block": 5})
+        bash = dict(strike, id="CARD.BASH", cost=2, stats={"damage": 8})
+        hand = [strike, defend, defend, bash, defend]
+        slimes = [dict(id="MONSTER." + name, hp=hp, max_hp=hp, block=0,
+                       intents=[dict(type="Attack", damage=dmg, hits=1) if dmg else dict(type="StatusCard")])
+                  for name, hp, dmg in [("TWIG_SLIME_M", 26, 0), ("LEAF_SLIME_M", 35, 0),
+                                        ("TWIG_SLIME_S", 7, 4), ("LEAF_SLIME_S", 11, 3)]]
+        boss = dict(id="MONSTER.LAGAVULIN_MATRIARCH", hp=222, max_hp=222, block=12,
+                    intents=[dict(type="Sleep")], powers=[dict(id="POWER.PLATING_POWER", amount=12),
+                                                         dict(id="POWER.ASLEEP_POWER", amount=3)])
+        fights = iter([(SLIMES, "0", 80), (BOSS, "0", 80)])
+        with FightSim([], slots=2, fights=fights) as sim:
+            obs = sim.reset().to("cpu")
+            for actual, expected in zip(obs.cards, encode_hands([hand, hand], sim.card_vocab)):
+                self.assert_padded(actual, expected)
+            for k, expected in encode_enemies([slimes, [boss]], sim.enemy_vocab).items():
+                self.assert_padded(obs.enemies[k], expected)
+            stats = [player_features(80, 80, 0, 3, 3, 99, 1, 0, 1, 1, calculate_incoming_damage(es))
+                     for es in (slimes, [boss])]
+            torch.testing.assert_close(obs.player[0], torch.tensor(stats), rtol=0, atol=0)
+            self.assertEqual(obs.player[1].shape[:2], (2, 1))
+
+            enemy_encoder = EnemyEncoder(sim.enemy_vocab)
+            cards, cm = CardEncoder(sim.card_vocab)(*obs.cards)
+            enemies, em = enemy_encoder(**obs.enemies)
+            player = PlayerEncoder(enemy_encoder.power_encoder)(*obs.player)
+            out, _ = CombatTransformer()(player, cards, cm, enemies, em)
+            scores = MoveScorer()(out, *obs.moves)
+            card, target, mask = obs.moves
+            self.assertTrue(torch.equal(scores.isfinite(), mask))
+            self.assertEqual(card[0, mask[0]].tolist(), [0, 1, 1, 1, 1, 2, 3, 4, 4, 4, 4, 5])
+            self.assertEqual(target[0, mask[0]].tolist(), [0, 11, 12, 13, 14, 0, 0, 11, 12, 13, 14, 0])
+            for invalid in ([-1, 0], [12, 0], [0, 100], [0], [1.5, 0]):
+                with self.assertRaises(ValueError):
+                    sim.step(invalid)
+            new, results = sim.step(torch.tensor([9, 0]))
+            self.assertFalse(results[0].ended)
+            self.assertEqual(obs.enemies["enemy_ids"][0].count_nonzero(), 4)
+            self.assertEqual(new.enemies["enemy_ids"][0].count_nonzero(), 3)
+            self.assertEqual(new.enemies["enemy_ids"][0, 2], obs.enemies["enemy_ids"][0, 3])
+
+    def test_default_sequence_and_shrink(self):
+        groups = ["SHRINKER_BEETLE_WEAK", SLIMES]
+        with FightSim(groups, slots=2) as sim:
+            sim.reset()
+            obs, results = sim.step([0, 0])
+            self.assertEqual([(r.number, r.encounter, r.seed) for r in results],
+                             [(0, groups[0], "0"), (1, groups[1], "1")])
+            self.assertEqual(obs.player[1][0, 0, 0], sim.enemy_vocab["power"]["POWER.SHRINK_POWER"])
+            self.assertEqual(obs.cards[5][0, :5, 0].tolist(), [4, 4, 4, 4, 5])
+
+    def test_restart_and_cleanup(self):
+        fights = iter([(SLIMES, "0", 1), (BOSS, "seed-é", 100)])
+        with self.assertRaisesRegex(ValueError, "forbidden"):
+            with FightSim([], slots=1, fights=fights) as sim:
+                self.assertEqual(os.sched_getaffinity(sim.process.pid), {min(os.sched_getaffinity(0))})
+                sim.reset()
+                obs, (r,) = sim.step(np.array([0], dtype=np.int32))
+                self.assertTrue(r.ended)
+                self.assertEqual(tuple(r), (0, SLIMES, "0", 2, 0, 1, 1, 1, None))
+                self.assertEqual(obs.player[0][0, 0], 1)
+                _, (r,) = sim.step([0])
+                self.assertEqual((r.number, r.encounter, r.seed), (1, BOSS, "seed-é"))
+                sim.step([-1])
+        self.assertEqual(sim.process.returncode, 0)
+        sim.close()
+
+    def test_opening_and_mid_fight_choices(self):
+        fights = [("FOSSIL_STALKER_NORMAL", "9", 80), ("CORPSE_SLUGS_WEAK", "4", 80),
+                  (BOSS, "14", 80), ("SLIMES_WEAK", "618", 80)]
+        with FightSim([], slots=4, fights=fights, random_loadout=True, max_cards=32) as sim:
+            obs = sim.reset()
+            self.assertEqual(obs.choosing.tolist(), [True, True, False, False])
+            self.assertEqual(obs.zone[0, :10].tolist(), [1] * 5 + [2] * 5)
+            offered = obs.cards[0][0, 5:10].tolist()
+            self.assertEqual(offered, sorted(offered))
+            self.assertFalse(obs.source.any())
+            with self.assertRaises(ValueError):
+                sim.step([0, 1, 5, 0])
+            obs, results = sim.step([5, 1, 5, 0])
+            self.assertEqual((results[3].outcome, results[3].decisions), (1, 0))
+            self.assertEqual(obs.choosing.tolist(), [True, True, True, False])
+            self.assertTrue(obs.picked[1, 0])
+            self.assertNotIn(1, obs.moves[0][1].tolist())
+            self.assertEqual(obs.source[2], sim.card_vocab["card"]["CARD.THINKING_AHEAD"])
+            self.assertFalse(obs.moves[1].any())
+            obs, results = sim.step([1, 0, 1, 0])
+            self.assertFalse(obs.choosing.any())
+            self.assertFalse(obs.picked.any())
+            self.assertTrue(all(r.outcome == 0 for r in results[:3]))
+
+    def test_effect_amounts_and_upgrade(self):
+        fights = [(SLIMES, "31", 80), (SLIMES, "49", 80)]
+        with FightSim([], slots=2, fights=fights, random_loadout=True) as sim:
+            obs = sim.reset()
+            effects = {i: key for key, i in sim.card_vocab["effect"].items()}
+            for row, col, name, stats in [(0, 1, "OFFERING", dict(energy=2, cards=3)),
+                                          (1, 4, "POMMEL_STRIKE", dict(damage=10, cards=2))]:
+                self.assertEqual(obs.cards[0][row, col], sim.card_vocab["card"]["CARD." + name])
+                ids = obs.cards[4][row, col].tolist()
+                amounts = obs.cards[5][row, col].tolist()
+                self.assertEqual({effects[i]: amount for i, amount in zip(ids, amounts) if i}, stats)
+
+    def test_overflow_is_a_fight_error(self):
+        fights = [(BOSS, "14", 80), ("FOSSIL_STALKER_NORMAL", "9", 80), (BOSS, "14", 80)]
+        with FightSim([], slots=1, fights=fights, random_loadout=True, max_cards=5) as sim:
+            sim.reset()
+            obs, (r,) = sim.step([5])
+            self.assertEqual((r.outcome, r.decisions), (4, 1))
+            self.assertIn(f"slot=0 encounter={BOSS} seed=14", r.error)
+            self.assertIn("More than 5 cards", r.error)
+            self.assertEqual(obs.moves[2].sum(), 1)
+            obs, (r,) = sim.step([0])
+            self.assertEqual((r.outcome, r.decisions), (4, 0))
+            self.assertIn("slot=0 encounter=FOSSIL_STALKER_NORMAL seed=9", r.error)
+            self.assertEqual(obs.cards[0].count_nonzero(), 5)
+
+    def test_server_death(self):
+        with FightSim([SLIMES], slots=1) as sim:
+            sim.reset()
+            sim._stderr.write(b"diagnostic from stderr")
+            sim._stderr.flush()
+            sim.process.kill()
+            sim.process.wait()
+            with self.assertRaisesRegex(RuntimeError, "diagnostic from stderr"):
+                sim.step([0])

@@ -1,0 +1,166 @@
+using System.Text;
+using Sts2Sim.Core.Entities.Creatures;
+using Sts2Sim.Core.Entities.Players;
+using Sts2Sim.Core.Models;
+using Sts2Sim.Core.Runs;
+
+sealed class Layout
+{
+    private readonly List<(string Name, Array Data)> arrays = new();
+
+    public T Add<T>(string name, T data) where T : class
+    {
+        arrays.Add((name, (Array)(object)data));
+        return data;
+    }
+
+    public int Size => arrays.Sum(a => Buffer.ByteLength(a.Data));
+    public object Describe() => arrays.Select(a => new
+    {
+        name = a.Name,
+        dtype = a.Data.GetType().GetElementType()!.Name switch
+        {
+            "Int64" => "<i8", "Int32" => "<i4", "Single" => "<f4",
+            "Boolean" => "?", "Byte" => "u1", _ => throw new NotSupportedException()
+        },
+        shape = Enumerable.Range(0, a.Data.Rank).Select(a.Data.GetLength),
+    });
+
+    public void ClearRow(int row)
+    {
+        foreach (var (_, data) in arrays)
+        {
+            int width = data.Length / data.GetLength(0);
+            Array.Clear(data, row * width, width);
+        }
+    }
+
+    public void Write(Stream output, byte[] buffer)
+    {
+        int offset = 0;
+        foreach (var (_, data) in arrays)
+        {
+            int bytes = Buffer.ByteLength(data);
+            Buffer.BlockCopy(data, 0, buffer, offset, bytes);
+            offset += bytes;
+            Array.Clear(data);
+        }
+        output.Write(buffer);
+    }
+}
+
+sealed class Frame(Layout layout, int n, int cards)
+{
+    public const int Enemies = 6, Intents = 4, Powers = 12;
+
+    private readonly long[,] cardIds = layout.Add("card_ids", new long[n, cards]);
+    private readonly long[,] types = layout.Add("types", new long[n, cards]);
+    private readonly long[,] targets = layout.Add("targets", new long[n, cards]);
+    private readonly float[,,] numbers = layout.Add("numbers", new float[n, cards, 3]);
+    private readonly long[,,] effectIds = layout.Add("effect_ids", new long[n, cards, 5]);
+    private readonly float[,,] amounts = layout.Add("amounts", new float[n, cards, 5]);
+    private readonly long[,] enemyIds = layout.Add("enemy_ids", new long[n, Enemies]);
+    private readonly float[,,] enemyStats = layout.Add("enemy_stats", new float[n, Enemies, 3]);
+    private readonly long[,,] intentIds = layout.Add("intent_ids", new long[n, Enemies, Intents]);
+    private readonly float[,,] damage = layout.Add("intent_damage", new float[n, Enemies, Intents]);
+    private readonly float[,,] hits = layout.Add("intent_hits", new float[n, Enemies, Intents]);
+    private readonly long[,,] powerIds = layout.Add("power_ids", new long[n, Enemies, Powers]);
+    private readonly float[,,] powerAmounts = layout.Add("power_amounts", new float[n, Enemies, Powers]);
+    private readonly int[,] playerStats = layout.Add("player", new int[n, 10]);
+    private readonly long[,,] heroIds = layout.Add("player_power_ids", new long[n, 1, Powers]);
+    private readonly float[,,] heroAmounts = layout.Add("player_power_amounts", new float[n, 1, Powers]);
+    private readonly long[,] cardPos = layout.Add("card_pos", new long[n, 1 + cards * Enemies]);
+    private readonly long[,] targetPos = layout.Add("target_pos", new long[n, 1 + cards * Enemies]);
+    public readonly bool[,] MoveMask = layout.Add("move_mask", new bool[n, 1 + cards * Enemies]);
+    public readonly bool[] Choosing = layout.Add("choosing", new bool[n]);
+    public readonly long[] Source = layout.Add("source", new long[n]);
+    private readonly long[,] zone = layout.Add("zone", new long[n, cards]);
+    private readonly bool[,] picked = layout.Add("picked", new bool[n, cards]);
+    private readonly int[,] result = layout.Add("result", new int[n, 5]);
+    private readonly byte[,] error = layout.Add("error", new byte[n, 1024]);
+
+    public void Card(int row, int col, CardModel card, bool inHand, bool playable, bool selected)
+    {
+        if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
+        cardIds[row, col] = Catalog.Card[card.Id];
+        types[row, col] = Catalog.Type[card.Type];
+        targets[row, col] = Catalog.Target[card.TargetType];
+        numbers[row, col, 0] = CombatView.Cost(card);
+        numbers[row, col, 1] = card.IsUpgraded ? 1 : 0;
+        numbers[row, col, 2] = playable ? 1 : 0;
+        Catalog.WriteEffects(card, row, col, effectIds, amounts);
+        zone[row, col] = inHand ? 1 : 2;
+        picked[row, col] = selected;
+    }
+
+    public void Move(int row, int index, int card, int enemy)
+    {
+        cardPos[row, index] = card + 1;
+        targetPos[row, index] = enemy < 0 ? 0 : cards + 1 + enemy;
+        MoveMask[row, index] = true;
+    }
+
+    public void Player(int row, Player player, RunState run, int round)
+    {
+        var hero = player.Creature;
+        var combat = player.PlayerCombatState!;
+        playerStats[row, 0] = hero.CurrentHp;
+        playerStats[row, 1] = hero.MaxHp;
+        playerStats[row, 2] = hero.Block;
+        playerStats[row, 3] = combat.Energy;
+        playerStats[row, 4] = combat.MaxEnergy;
+        playerStats[row, 5] = player.Gold;
+        playerStats[row, 6] = round;
+        playerStats[row, 7] = 0; // A0
+        playerStats[row, 8] = run.CurrentActIndex + 1;
+        playerStats[row, 9] = run.TotalFloor;
+        WritePowers(row, 0, hero, heroIds, heroAmounts);
+    }
+
+    public void Enemy(int row, int col, Creature enemy, Creature hero)
+    {
+        if (col >= Enemies) throw new InvalidOperationException($"More than {Enemies} enemies");
+        enemyIds[row, col] = Catalog.Enemy[enemy.Monster!.Id];
+        enemyStats[row, col, 0] = enemy.CurrentHp;
+        enemyStats[row, col, 1] = enemy.MaxHp;
+        enemyStats[row, col, 2] = enemy.Block;
+        WritePowers(row, col, enemy, powerIds, powerAmounts);
+        int i = 0;
+        foreach (var intent in enemy.Monster.NextMove?.Intents ?? [])
+        {
+            if (i >= Intents) throw new InvalidOperationException($"More than {Intents} intents");
+            var info = CombatView.DescribeIntent(intent, enemy, hero);
+            intentIds[row, col, i] = Catalog.Intent[info.Type];
+            damage[row, col, i] = info.Damage ?? 0;
+            hits[row, col, i++] = info.Hits ?? 0;
+        }
+    }
+
+    private static void WritePowers(int row, int col, Creature creature, long[,,] ids, float[,,] amounts)
+    {
+        var powers = creature.Powers;
+        if (powers.Count > Powers) throw new InvalidOperationException($"More than {Powers} powers");
+        for (int i = 0; i < powers.Count; i++)
+        {
+            ids[row, col, i] = Catalog.Power[powers[i].Id];
+            amounts[row, col, i] = powers[i].Amount;
+        }
+    }
+
+    public void Result(int row, int outcome, Creature hero, int turns, int decisions)
+    {
+        result[row, 0] = outcome;
+        result[row, 1] = hero.CurrentHp;
+        result[row, 2] = hero.MaxHp;
+        result[row, 3] = turns;
+        result[row, 4] = decisions;
+    }
+
+    public void Error(int row, Exception ex)
+    {
+        result[row, 0] = 4;
+        var message = Encoding.UTF8.GetBytes($"{ex.GetType().Name}: {ex.Message}");
+        int width = error.GetLength(1);
+        Buffer.BlockCopy(message, 0, error, row * width, Math.Min(message.Length, width));
+    }
+}

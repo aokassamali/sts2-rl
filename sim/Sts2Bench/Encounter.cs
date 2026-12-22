@@ -10,7 +10,7 @@ using Sts2Sim.Core.Runs;
 
 sealed record Encounter(string Id, RoomType Type, RunState Template)
 {
-    public static IEnumerable<Encounter> Find(string id)
+    public static IEnumerable<Encounter> Find(string id, bool withPlayer = true)
     {
         foreach (ActDefinition act in new ActDefinition[] { new Overgrowth(), new Underdocks() })
         {
@@ -28,7 +28,8 @@ sealed record Encounter(string Id, RoomType Type, RunState Template)
                 if (template is null)
                 {
                     template = new RunState("Sts2Bench", act, ascensionLevel: 0);
-                    template.AddPlayer(Player.CreateForNewRun(ModelDb.Character<Ironclad>(), template));
+                    if (withPlayer)
+                        template.AddPlayer(Player.CreateForNewRun(ModelDb.Character<Ironclad>(), template));
                 }
                 yield return new Encounter(definition.IdEntry, type, template);
             }
