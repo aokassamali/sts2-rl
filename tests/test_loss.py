@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from sts2rl.loss import value_loss
+from sts2rl.loss import policy_loss, value_loss
 
 
 class ValueLossTests(unittest.TestCase):
@@ -27,6 +27,24 @@ class ValueLossTests(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "No CUDA device")
     def test_gpu(self):
         self.assertAlmostEqual(value_loss(self.guesses.cuda(), 2.41).item(), 0.1201, places=4)
+
+
+class PolicyLossTests(unittest.TestCase):
+    def test_average_over_moves(self):
+        chances = torch.tensor([0.5, 0.2, 0.1, 0.6])
+        residuals = torch.tensor([0.31, 0.11, 0.61, 0.01])
+        loss = policy_loss(chances, residuals)
+        self.assertAlmostEqual(loss.item(), 0.4504, places=4)
+        # Seeing every move twice must not make the update bigger.
+        torch.testing.assert_close(policy_loss(chances.repeat(2), residuals.repeat(2)), loss)
+
+    def test_residual_sign_decides_the_direction(self):
+        for residual in (0.31, -0.31):
+            scores = torch.zeros(3, requires_grad=True)
+            before = torch.softmax(scores, dim=0)
+            policy_loss(before[1:2], torch.tensor([residual])).backward()
+            after = torch.softmax(scores.detach() - scores.grad, dim=0)
+            self.assertEqual((after[1] > before[1]).item(), residual > 0)
 
 
 if __name__ == "__main__":
