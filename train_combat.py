@@ -31,7 +31,6 @@ SLOTS = 256            # fights played at once
 STEPS = 64             # moves per slot before learning
 PASSES = 4             # times to learn from each batch
 MINIBATCH = 2048
-LEARNING_RATE = 3e-4   # falls to 0 by the end of the run
 EVAL_FIGHTS = 50       # per enemy group
 MAX_CARDS = 32         # hand plus cards offered by a choice, with random decks
 WON, LOST = 1, 2
@@ -122,9 +121,9 @@ def learn(network, optimizer, moves, rewards):
 
 
 @torch.no_grad()
-def evaluate(network, groups, device, cards=None, per_group=EVAL_FIGHTS):
+def evaluate(network, groups, device, cards=None, per_group=EVAL_FIGHTS, seeds="test"):
     """Play fixed held-out fights with the network's favorite move, or a random baseline."""
-    fights = [(g, f"test-{k}", 80) for k in range(per_group) for g in groups]
+    fights = [(g, f"{seeds}-{k}", 80) for k in range(per_group) for g in groups]
     if cards:
         fights = [(*f, random_deck(" ".join(f[:2]), cards)) for f in fights]
     results = []
@@ -179,6 +178,8 @@ def main():
     parser.add_argument("--eval-minutes", type=float, default=15)
     parser.add_argument("--random-decks", action="store_true",
                         help="add 0 to 15 random Ironclad cards to each fight's deck")
+    parser.add_argument("--learning-rate", type=float, default=3e-4,
+                        help="falls to 0 by the end of the run")
     parser.add_argument("--threads", type=int, default=1, help="CPU threads for the simulator")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
@@ -187,6 +188,9 @@ def main():
     device = "cuda"
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
+    # Windows moves data into slow system memory when the graphics card is full. PyTorch keeps
+    # memory it no longer needs, so make it reuse that first.
+    torch.cuda.set_per_process_memory_fraction(0.4)
 
     stopping = []
     for name in (signal.SIGINT, signal.SIGTERM):
@@ -223,7 +227,7 @@ def main():
                       max_cards=MAX_CARDS if cards else 10) as sim:
             vocabs = dict(cards=sim.card_vocab, enemies=sim.enemy_vocab)
             network = CombatNet(sim.card_vocab, sim.enemy_vocab).to(device)
-            optimizer = torch.optim.Adam(network.parameters(), lr=LEARNING_RATE)
+            optimizer = torch.optim.Adam(network.parameters(), lr=args.learning_rate)
             if saved:
                 if saved["vocabs"] != vocabs:
                     raise RuntimeError("The simulator's lists of cards, enemies or powers changed")
@@ -245,7 +249,7 @@ def main():
             while done["seconds"] < limit and not stopping:
                 start = time.perf_counter()
                 for group in optimizer.param_groups:
-                    group["lr"] = LEARNING_RATE * (1 - done["seconds"] / limit)
+                    group["lr"] = args.learning_rate * (1 - done["seconds"] / limit)
                 moves, ended, obs = play_batch(network, sim, obs, device)
                 played = time.perf_counter() - start
                 if waiting is not None:
