@@ -1,0 +1,158 @@
+"""Write a page that shows how a training run is going. Open progress.html in a browser."""
+import csv
+import json
+import time
+
+
+def _buckets(rows, count=150):
+    """Average neighboring log rows so a long run stays readable."""
+    size = max(1, -(-len(rows) // count))
+    groups = [rows[i:i + size] for i in range(0, len(rows), size)]
+    return [{k: sum(float(r[k]) for r in g) / len(g) for k in ("minutes", "win_rate", "entropy")}
+            for g in groups]
+
+
+def write_page(folder, state, seconds, limit):
+    """state is training, testing, finished, stopped or crashed."""
+    log = folder / "log.csv"
+    rows = list(csv.DictReader(log.open())) if log.exists() else []
+    tests = folder / "tests.jsonl"
+    data = dict(name=folder.name.replace("-", " "), state=state, seconds=seconds, limit=limit, updated=time.time(),
+                moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows),
+                tests=[json.loads(line) for line in tests.open()] if tests.exists() else [])
+    page = folder / "progress.tmp"
+    page.write_text(PAGE.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")), encoding="utf-8")
+    page.replace(folder / "progress.html")
+
+
+PAGE = """<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>Fight training</title>
+<style>
+:root { color-scheme: light; --page: #f7f7f7; --card: #ffffff; --ink: #191919; --muted: #666666;
+  --grid: #e6e6e6; --line: #257de0; --track: #cce3fd; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --page: #111111; --card: #191919;
+  --ink: #efefef; --muted: #9c9c9c; --grid: #2e2e2e; --line: #338ced; --track: #0e3d7e; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 24px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+p { margin: 4px 0 0; }
+.muted { color: var(--muted); }
+.meter { height: 8px; border-radius: 4px; background: var(--track); margin: 16px 0 24px; overflow: hidden; }
+.meter div { height: 100%; border-radius: 4px; background: var(--line); }
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+.tiles { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 16px; }
+.card { background: var(--card); border-radius: 12px; padding: 20px; position: relative; min-width: 0; }
+.value { font-size: 32px; font-weight: 600; line-height: 1.2; margin-top: 4px; }
+.hero .value { font-size: 52px; }
+svg { display: block; width: 100%; height: auto; margin-top: 12px; outline-offset: 4px; }
+svg text { font: 12px system-ui, sans-serif; fill: var(--muted); }
+svg text.end { fill: var(--ink); font-weight: 600; }
+.tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--grid);
+  border-radius: 8px; padding: 6px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 2px 8px #0002; }
+.tip b { display: block; font-size: 15px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
+th, td { text-align: right; padding: 6px 8px; border-top: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+th { color: var(--muted); font-weight: 500; border-top: 0; }
+th:first-child, td:first-child { text-align: left; }
+</style>
+<main>
+  <h1 id="title"></h1>
+  <p class="muted" id="when"></p>
+  <div class="meter"><div id="meter"></div></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid" id="charts"></div>
+  <div class="card" style="margin-top:16px"><h2>Win rate by enemy group</h2>
+    <p class="muted" id="tablenote"></p><div class="scroll"><table id="groups"></table></div></div>
+  <div class="card" style="margin-top:16px"><h2>Every test so far</h2>
+    <div class="scroll"><table id="tests"></table></div></div>
+</main>
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const pct = x => (100 * x).toFixed(1) + "%";
+const span = s => { const m = Math.max(0, Math.round(s / 60)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+const clock = s => new Date(s * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+const compact = n => Intl.NumberFormat("en", {notation: "compact", maximumFractionDigits: 1}).format(n);
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+
+const age = Date.now() / 1000 - D.updated, running = D.state === "training" || D.state === "testing";
+const stale = running && age > 600;
+$("title").textContent = D.name[0].toUpperCase() + D.name.slice(1) + ": " + (stale ? "may have stopped" : ({training: "training", testing: "training (testing right now)",
+  finished: "finished", stopped: "stopped early", crashed: "stopped on an error"})[D.state]);
+$("when").textContent = `${span(D.seconds)} of ${span(D.limit)} done. ` +
+  (running && !stale ? `Ends about ${clock(D.updated + D.limit - D.seconds)}. ` : "") + `Last update ${clock(D.updated)}.`;
+$("meter").style.width = Math.min(100, 100 * D.seconds / D.limit) + "%";
+
+const byName = name => D.tests.find(t => t.player === name);
+const net = D.tests.filter(t => t.player === "network" || t.player === "untrained");
+const last = net[net.length - 1], cards = byName("random cards"), random = byName("random");
+function tile(label, value, note, hero) {
+  const c = el("div", null, "card" + (hero ? " hero" : ""));
+  c.append(el("div", label, "muted"), el("div", value, "value"), el("p", note, "muted")); $("tiles").append(c);
+}
+if (last && cards) {
+  const d = 100 * (last.win_rate - cards.win_rate);
+  tile("Test fights won", pct(last.win_rate), `${d < 0 ? "−" : "+"}${Math.abs(d).toFixed(1)} points vs. playing random cards`, true);
+  tile("HP left after a win", last.hp_when_won.toFixed(1), `Random cards: ${cards.hp_when_won.toFixed(1)} of 80`);
+}
+tile("Moves played", compact(D.moves), "While training");
+
+function chart(title, note, points, fmt, refs, lo, hi) {
+  const card = el("div", null, "card"); card.append(el("h2", title), el("p", note, "muted")); $("charts").append(card);
+  if (!points.length) { card.append(el("p", "No data yet.", "muted")); return; }
+  const W = 480, H = 250, L = 44, R = 54, T = 14, B = 34, ns = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(ns, "svg"); s.setAttribute("viewBox", `0 0 ${W} ${H}`); s.setAttribute("tabindex", "0");
+  s.setAttribute("role", "img"); s.setAttribute("aria-label", `${title}. Latest: ${fmt(points[points.length - 1].y)}`);
+  const add = (tag, a, text) => { const e = document.createElementNS(ns, tag); for (const k in a) e.setAttribute(k, a[k]); if (text != null) e.textContent = text; s.append(e); return e; };
+  const xmax = Math.max(points[points.length - 1].x, 1), x = v => L + (W - L - R) * v / xmax, y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4;
+    add("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)"}); add("text", {x: L - 8, y: y(v) + 4, "text-anchor": "end"}, fmt(v, true)); }
+  const step = [1, 2, 5, 10, 15, 30, 60, 120].find(k => xmax / k <= 6) || 240;
+  for (let v = 0; v <= xmax; v += step) add("text", {x: x(v), y: H - 12, "text-anchor": "middle"}, step >= 60 ? `${v / 60}h` : `${v}m`);
+  for (const r of refs) { add("line", {x1: L, x2: W - R, y1: y(r.y), y2: y(r.y), stroke: "var(--muted)", "stroke-width": 1.5, "stroke-dasharray": "6 4"});
+    add("text", {x: L + 6, y: y(r.y) + 15}, `${r.name} ${fmt(r.y)}`); }
+  add("polyline", {points: points.map(p => `${x(p.x)},${y(p.y)}`).join(" "), fill: "none", stroke: "var(--line)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"});
+  const e = points[points.length - 1];
+  add("circle", {cx: x(e.x), cy: y(e.y), r: 5, fill: "var(--line)", stroke: "var(--card)", "stroke-width": 2});
+  add("text", {x: x(e.x) + 9, y: y(e.y) + 4, class: "end"}, fmt(e.y));
+  const cross = add("line", {y1: T, y2: H - B, stroke: "var(--muted)", visibility: "hidden"}), dot = add("circle", {r: 5, fill: "var(--line)", stroke: "var(--card)", "stroke-width": 2, visibility: "hidden"});
+  const tip = el("div", null, "tip"); tip.hidden = true; card.append(s, tip); let at = points.length - 1;
+  function show(i) { at = i; const p = points[i]; for (const m of [cross, dot]) m.setAttribute("visibility", "visible");
+    cross.setAttribute("x1", x(p.x)); cross.setAttribute("x2", x(p.x)); dot.setAttribute("cx", x(p.x)); dot.setAttribute("cy", y(p.y));
+    tip.replaceChildren(el("b", fmt(p.y)), el("span", `after ${span(p.x * 60)}`, "muted")); tip.hidden = false;
+    const k = s.clientWidth / W, left = s.offsetLeft + x(p.x) * k; tip.style.top = s.offsetTop + y(p.y) * k - 58 + "px";
+    tip.style.left = Math.min(Math.max(4, left - tip.offsetWidth / 2), card.clientWidth - tip.offsetWidth - 4) + "px"; }
+  function hide() { tip.hidden = true; for (const m of [cross, dot]) m.setAttribute("visibility", "hidden"); }
+  s.addEventListener("pointermove", ev => { const b = s.getBoundingClientRect(), v = ((ev.clientX - b.left) / b.width * W - L) / (W - L - R) * xmax;
+    show(points.reduce((best, p, i) => Math.abs(p.x - v) < Math.abs(points[best].x - v) ? i : best, 0)); });
+  s.addEventListener("pointerleave", hide); s.addEventListener("focus", () => show(at)); s.addEventListener("blur", hide);
+  s.addEventListener("keydown", ev => { const d = {ArrowLeft: -1, ArrowRight: 1}[ev.key]; if (d) { ev.preventDefault(); show(Math.min(points.length - 1, Math.max(0, at + d))); } });
+}
+const whole = (x, tick) => tick ? Math.round(100 * x) + "%" : pct(x);
+const refs = [cards && {name: "Random cards", y: cards.win_rate}, random && {name: "Random moves", y: random.win_rate}].filter(Boolean);
+chart("Test fights won", "Fights it never trains on, playing its favorite move", net.map(t => ({x: t.minutes, y: t.win_rate})), whole, refs, 0, 1);
+chart("HP left after a win", "Same test fights, out of 80", net.map(t => ({x: t.minutes, y: t.hp_when_won})), x => x.toFixed(0),
+  cards ? [{name: "Random cards", y: cards.hp_when_won}] : [], 0, 80);
+chart("Practice fights won", "Lower than the tests, because it still tries things here", D.log.map(r => ({x: r.minutes, y: r.win_rate})), whole, [], 0, 1);
+chart("How unsure it is", "Entropy. It should fall slowly, not drop straight to 0", D.log.map(r => ({x: r.minutes, y: r.entropy})), x => x.toFixed(2), [], 0, 1.6);
+
+function table(id, head, rows) { const h = el("tr"); head.forEach(t => h.append(el("th", t)));
+  $(id).append(h, ...rows.map(r => { const tr = el("tr"); r.forEach(t => tr.append(el("td", t))); return tr; })); }
+if (last && cards) {
+  $("tablenote").textContent = "Latest test, hardest groups first. Each group is a small sample, so expect a few points of noise.";
+  table("groups", ["Enemy group", "Random cards", "Network", "Change"], Object.keys(last.groups).sort((a, b) => last.groups[a] - last.groups[b]).map(g => {
+    const d = 100 * (last.groups[g] - cards.groups[g]);
+    return [g.toLowerCase().replaceAll("_", " "), whole(cards.groups[g], true), whole(last.groups[g], true), (Math.abs(d) < 0.5 ? "" : d < 0 ? "−" : "+") + Math.abs(d).toFixed(0)]; }));
+}
+table("tests", ["Player", "Trained for", "Moves", "Won", "HP left after a win", "Average reward"],
+  D.tests.map(t => [t.player, span(t.minutes * 60), compact(t.moves), pct(t.win_rate), t.hp_when_won.toFixed(1), t.reward.toFixed(2)]));
+</script>
+</html>
+"""

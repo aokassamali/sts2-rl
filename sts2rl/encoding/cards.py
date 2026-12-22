@@ -47,7 +47,7 @@ class CardEncoder(nn.Module):
 
     def forward(self, card_ids, types, targets, numbers, effect_ids, amounts):
         # Each amount scales its own effect vector. Sum over effects, never cards.
-        weighted = self.effect(effect_ids) * amounts.unsqueeze(-1)
+        weighted = self.effect(effect_ids) * amounts.unsqueeze(-1) / 10
         effects = weighted.sum(dim=2)
         features = torch.cat([
             self.card(card_ids), self.card_type(types), self.target(targets),

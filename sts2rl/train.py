@@ -1,5 +1,6 @@
 """Teach the network from moves it already played."""
 import torch
+from torch import nn
 
 from sts2rl.loss import entropy, ppo_loss, total_loss, value_loss
 
@@ -23,5 +24,7 @@ def train_step(network, optimizer, obs, picked, old_chances, residuals, rewards)
 
     optimizer.zero_grad()
     loss.backward()
+    # One strange batch must not wreck the weights, so limit the size of each change.
+    nn.utils.clip_grad_norm_(network.parameters(), 0.5)
     optimizer.step()
     return loss.item()

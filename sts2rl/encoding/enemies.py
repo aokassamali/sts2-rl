@@ -83,6 +83,11 @@ def encode_enemies(battles, vocab):
     }
 
 
+def scale_enemy_stats(stats):
+    """HP and block / 100, like the player's. Waterfall Giant can show 999,999,999 HP."""
+    return stats.clamp(max=1000) / 100
+
+
 class PowerEncoder(nn.Module):
     """Turn each creature's powers into 16 numbers. The player can share it."""
 
@@ -98,7 +103,7 @@ class PowerEncoder(nn.Module):
         power_mask = power_ids != 0
         power_features = torch.cat([
             self.power(power_ids),
-            power_amounts.unsqueeze(-1),
+            power_amounts.unsqueeze(-1) / 10,
         ], dim=-1)
         power_vectors = self.power_mlp(power_features)
         power_vectors = power_vectors * power_mask.unsqueeze(-1)
@@ -125,7 +130,7 @@ class EnemyEncoder(nn.Module):
         intent_mask = intent_ids != 0
         intent_features = torch.cat([
             self.intent(intent_ids),
-            intent_damage.unsqueeze(-1),
+            intent_damage.unsqueeze(-1) / 10,
             intent_hits.unsqueeze(-1),
         ], dim=-1)
         intent_vectors = self.intent_mlp(intent_features)
@@ -138,7 +143,8 @@ class EnemyEncoder(nn.Module):
         # An enemy with no intents or powers still has its own slot.
         enemy_mask = enemy_ids != 0
         enemy_features = torch.cat([
-            self.enemy(enemy_ids), pooled_intents, pooled_powers, enemy_stats
+            self.enemy(enemy_ids), pooled_intents, pooled_powers,
+            scale_enemy_stats(enemy_stats),
         ], dim=-1)
         enemy_vectors = self.project(enemy_features)
         enemy_vectors = enemy_vectors * enemy_mask.unsqueeze(-1)
