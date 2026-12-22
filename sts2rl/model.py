@@ -55,3 +55,21 @@ class MoveScorer(nn.Module):
         scores = self.score(pair).squeeze(-1)            # [batch, moves]
         # Softmax gives minus infinity a chance of exactly 0. Any other number leaks.
         return scores.masked_fill(~move_mask, float("-inf"))
+
+
+class ValueHead(nn.Module):
+    """Guess how well each fight will go from here."""
+
+    def __init__(self):
+        super().__init__()
+        self.value = nn.Sequential(
+            nn.Linear(64, 64),
+            nn.ReLU(),
+            nn.Linear(64, 1),
+        )
+
+    def forward(self, out):
+        """Take the transformer's [batch, things, 64] and return [batch] guesses."""
+        # The player is the one slot that is never padding.
+        player = out[:, 0]                       # [batch, 64]
+        return self.value(player).squeeze(-1)    # [batch]

@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from sts2rl.model import CombatTransformer, MoveScorer
+from sts2rl.model import CombatTransformer, MoveScorer, ValueHead
 
 
 def real(batch, count):
@@ -83,6 +83,31 @@ class MoveScorerTests(unittest.TestCase):
         for weight in self.scorer.parameters():
             self.assertTrue(torch.isfinite(weight.grad).all())
         self.assertGreater(self.scorer.score[0].weight.grad.abs().sum().item(), 0)
+
+
+class ValueHeadTests(unittest.TestCase):
+    def test_one_guess_per_fight_for_any_number_of_fights(self):
+        head = ValueHead()
+        for fights in (1, 3, 256):
+            self.assertEqual(head(torch.randn(fights, 8, 64)).shape, (fights,))
+
+    def test_each_guess_reads_that_fights_player(self):
+        head, out = ValueHead(), torch.randn(3, 8, 64)
+        before = head(out)
+        changed = out.clone()
+        changed[1, 0] += 1      # Fight 2's player
+        changed[2, 1:] += 1     # Everything except fight 3's player
+        after = head(changed)
+        self.assertEqual((before != after).tolist(), [False, True, False])
+
+    def test_the_guess_depends_on_the_enemies_through_the_transformer(self):
+        model, head = CombatTransformer(), ValueHead()
+        player, cards = torch.randn(1, 64), torch.randn(1, 5, 64)
+        guesses = []
+        for _ in range(2):
+            out, _ = model(player, cards, real(1, 5), torch.randn(1, 2, 64), real(1, 2))
+            guesses.append(head(out).item())
+        self.assertNotEqual(*guesses)
 
 
 if __name__ == "__main__":
