@@ -5,10 +5,11 @@ import unittest
 
 import torch
 
+from sts2rl.decks import STARTER, practice_cards, random_deck
 from sts2rl.progress import write_page
 from sts2rl.reward import fight_reward
 from sts2rl.sim import Result
-from train_combat import by_group, split_finished, summary, tree
+from train_combat import by_group, split_finished, summary, training_fights, tree
 
 
 def ended(number, outcome, hp=40, encounter="A"):
@@ -48,6 +49,22 @@ class BatchTests(unittest.TestCase):
         self.assertEqual((stats["fights"], stats["win_rate"], stats["hp_when_won"], stats["bad"]),
                          (2, 0.5, 40, 2))
         self.assertEqual(by_group(results), dict(A=0.5))
+
+
+class DeckTests(unittest.TestCase):
+    def test_random_decks(self):
+        cards = practice_cards([("CARD.BASH", "Basic"), ("CARD.B", "Rare"), ("CARD.A", "Common")])
+        self.assertEqual(cards, ["CARD.A", "CARD.B"])
+        decks = [random_deck(i, cards) for i in range(200)]
+        self.assertEqual(decks, [random_deck(i, cards) for i in range(200)])
+        self.assertTrue(all(d[:10] == STARTER for d in decks))
+        self.assertEqual({len(d) - 10 for d in decks}, set(range(16)))
+
+    def test_training_fights_continue_after_a_restart(self):
+        fights = training_fights(["X", "Y"], None, 100)
+        self.assertEqual([next(fights) for _ in range(3)], [("X", "100", 80), ("Y", "101", 80), ("X", "102", 80)])
+        fight = next(training_fights(["X"], ["CARD.A"], 7))
+        self.assertEqual(fight, ("X", "7", 80, random_deck(7, ["CARD.A"])))
 
 
 class ProgressPageTests(unittest.TestCase):

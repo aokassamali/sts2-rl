@@ -9,6 +9,7 @@ import argparse
 from collections import Counter
 import csv
 from dataclasses import fields
+from itertools import count
 import json
 import math
 from pathlib import Path
@@ -17,6 +18,7 @@ import time
 
 import torch
 
+from sts2rl.decks import practice_cards, random_deck
 from sts2rl.loss import entropy, value_loss
 from sts2rl.model import CombatNet
 from sts2rl.progress import write_page
@@ -31,6 +33,7 @@ PASSES = 4             # times to learn from each batch
 MINIBATCH = 2048
 LEARNING_RATE = 3e-4   # falls to 0 by the end of the run
 EVAL_FIGHTS = 50       # per enemy group
+MAX_CARDS = 32         # hand plus cards offered by a choice, with random decks
 WON, LOST = 1, 2
 
 
@@ -49,6 +52,18 @@ def tree(f, first, *rest):
 def all_groups():
     with FightSim(["SHRINKER_BEETLE_WEAK"], slots=1) as sim:
         return sim.encounters
+
+
+def deck_choices():
+    with FightSim(["SHRINKER_BEETLE_WEAK"], slots=1) as sim:
+        return practice_cards(sim.ironclad)
+
+
+def training_fights(groups, cards, first):
+    """Cycle through the enemy groups with a new seed each time, and a new deck if cards is given."""
+    for k in count():
+        fight = groups[k % len(groups)], str(first + k), 80
+        yield (*fight, random_deck(first + k, cards)) if cards else fight
 
 
 @torch.no_grad()
@@ -107,12 +122,15 @@ def learn(network, optimizer, moves, rewards):
 
 
 @torch.no_grad()
-def evaluate(network, groups, device, per_group=EVAL_FIGHTS):
+def evaluate(network, groups, device, cards=None, per_group=EVAL_FIGHTS):
     """Play fixed held-out fights with the network's favorite move, or a random baseline."""
     fights = [(g, f"test-{k}", 80) for k in range(per_group) for g in groups]
+    if cards:
+        fights = [(*f, random_deck(" ".join(f[:2]), cards)) for f in fights]
     results = []
     generator = torch.Generator().manual_seed(0)
-    with FightSim(groups, slots=SLOTS, fights=iter(fights)) as sim:
+    with FightSim(groups, slots=SLOTS, fights=iter(fights),
+                  max_cards=MAX_CARDS if cards else 10) as sim:
         obs = sim.reset()
         while len(results) < len(fights):
             if isinstance(network, str):
@@ -159,6 +177,8 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--hours", type=float, default=6)
     parser.add_argument("--eval-minutes", type=float, default=15)
+    parser.add_argument("--random-decks", action="store_true",
+                        help="add 0 to 15 random Ironclad cards to each fight's deck")
     parser.add_argument("--threads", type=int, default=1, help="CPU threads for the simulator")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
@@ -173,6 +193,7 @@ def main():
         signal.signal(name, lambda *_: stopping.append(True))
 
     groups = all_groups()
+    cards = deck_choices() if args.random_decks else None
     saved = torch.load(checkpoint, map_location=device, weights_only=True) if checkpoint.exists() else None
     done = saved["done"] if saved else dict(seconds=0.0, moves=0, fights=0, batches=0, seed=0)
     limit = args.hours * 3600
@@ -188,7 +209,7 @@ def main():
 
     def test(player, name):
         show("testing")
-        results = evaluate(player, groups, device)
+        results = evaluate(player, groups, device, cards)
         row = dict(player=name, minutes=done["seconds"] / 60, moves=done["moves"], **summary(results))
         print("test", json.dumps(row), flush=True)
         with (args.folder / "tests.jsonl").open("a") as file:
@@ -197,7 +218,9 @@ def main():
 
     state = "crashed"
     try:
-        with FightSim(groups, slots=SLOTS, threads=args.threads, seed=first_seed) as sim:
+        with FightSim(groups, slots=SLOTS, threads=args.threads,
+                      fights=training_fights(groups, cards, first_seed),
+                      max_cards=MAX_CARDS if cards else 10) as sim:
             vocabs = dict(cards=sim.card_vocab, enemies=sim.enemy_vocab)
             network = CombatNet(sim.card_vocab, sim.enemy_vocab).to(device)
             optimizer = torch.optim.Adam(network.parameters(), lr=LEARNING_RATE)

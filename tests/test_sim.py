@@ -78,6 +78,40 @@ class FightSimTests(unittest.TestCase):
             self.assertEqual(obs.player[1][0, 0, 0], sim.enemy_vocab["power"]["POWER.SHRINK_POWER"])
             self.assertEqual(obs.cards[5][0, :5, 0].tolist(), [4, 4, 4, 4, 5])
 
+    def test_custom_deck(self):
+        deck = ["CARD.ANGER", "CARD.ARMAMENTS", "CARD.HEADBUTT"] * 5
+        starter = ["CARD.STRIKE_IRONCLAD"] * 5 + ["CARD.DEFEND_IRONCLAD"] * 4 + ["CARD.BASH"]
+        fight = (BOSS, "0", 80)
+        fights = [(*fight, deck), fight, (*fight, deck), (*fight, starter)]
+        with FightSim([], slots=1, fights=fights) as sim:
+            self.assertIn(("CARD.BASH", "Basic"), sim.ironclad)
+            self.assertIn(("CARD.ANGER", "Common"), sim.ironclad)
+            self.assertNotIn("CARD.TANK", dict(sim.ironclad))
+            obs = sim.reset()
+            traces = []
+            # This boss adds no cards. End every turn to draw through reshuffles.
+            for expected in (deck, starter, deck, starter):
+                draws, trace = [], []
+                while True:
+                    self.assertFalse(obs.cards[3][0, :, 1].any())
+                    draws.extend(i for i in obs.cards[0][0].tolist() if i)
+                    trace.append(vars(obs))
+                    obs, (r,) = sim.step([0])
+                    if r.ended:
+                        break
+                self.assertEqual(r.outcome, 2)
+                ids = [sim.card_vocab["card"][c] for c in expected]
+                self.assertCountEqual(draws[:len(ids)], ids)
+                self.assertEqual(set(draws), set(ids))
+                traces.append((trace, r[3:]))
+            torch.testing.assert_close(traces[:2], traces[2:], rtol=0, atol=0)
+
+    def test_invalid_deck(self):
+        for deck in (["CARD.BASH"] * 65, ["CARD.UNKNOWN"]):
+            with FightSim([], slots=1, fights=[(BOSS, "0", 80, deck)]) as sim:
+                with self.assertRaises(ValueError):
+                    sim.reset()
+
     def test_restart_and_cleanup(self):
         fights = iter([(SLIMES, "0", 1), (BOSS, "seed-é", 100)])
         with self.assertRaisesRegex(ValueError, "forbidden"):
@@ -98,8 +132,9 @@ class FightSimTests(unittest.TestCase):
         fights = [("FOSSIL_STALKER_NORMAL", "9", 80), ("CORPSE_SLUGS_WEAK", "4", 80),
                   (BOSS, "14", 80), ("SLIMES_WEAK", "618", 80)]
         with FightSim([], slots=4, fights=fights, random_loadout=True, max_cards=32) as sim:
-            obs = sim.reset()
+            obs = sim.reset().to("cpu")
             self.assertEqual(obs.choosing.tolist(), [True, True, False, False])
+            self.assertEqual(obs.picks.tolist(), [[1, 1], [0, 5], [0, 0], [0, 0]])
             self.assertEqual(obs.zone[0, :10].tolist(), [1] * 5 + [2] * 5)
             offered = obs.cards[0][0, 5:10].tolist()
             self.assertEqual(offered, sorted(offered))
@@ -109,12 +144,14 @@ class FightSimTests(unittest.TestCase):
             obs, results = sim.step([5, 1, 5, 0])
             self.assertEqual((results[3].outcome, results[3].decisions), (1, 0))
             self.assertEqual(obs.choosing.tolist(), [True, True, True, False])
+            self.assertEqual(obs.picks.tolist(), [[1, 1], [0, 5], [1, 1], [0, 0]])
             self.assertTrue(obs.picked[1, 0])
             self.assertNotIn(1, obs.moves[0][1].tolist())
             self.assertEqual(obs.source[2], sim.card_vocab["card"]["CARD.THINKING_AHEAD"])
             self.assertFalse(obs.moves[1].any())
             obs, results = sim.step([1, 0, 1, 0])
             self.assertFalse(obs.choosing.any())
+            self.assertFalse(obs.picks.any())
             self.assertFalse(obs.picked.any())
             self.assertTrue(all(r.outcome == 0 for r in results[:3]))
 

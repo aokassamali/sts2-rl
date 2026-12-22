@@ -73,6 +73,7 @@ sealed class Frame(Layout layout, int n, int cards)
     private readonly long[,] targetPos = layout.Add("target_pos", new long[n, 1 + cards * Enemies]);
     public readonly bool[,] MoveMask = layout.Add("move_mask", new bool[n, 1 + cards * Enemies]);
     public readonly bool[] Choosing = layout.Add("choosing", new bool[n]);
+    public readonly int[,] Picks = layout.Add("picks", new int[n, 2]);
     public readonly long[] Source = layout.Add("source", new long[n]);
     private readonly long[,] zone = layout.Add("zone", new long[n, cards]);
     private readonly bool[,] picked = layout.Add("picked", new bool[n, cards]);

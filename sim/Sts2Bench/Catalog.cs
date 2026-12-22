@@ -32,11 +32,14 @@ static class Catalog
     public static readonly Dictionary<TargetType, int> Target =
         Index(Cards.Select(c => c.TargetType).Distinct().OrderBy(t => t.ToString(), StringComparer.Ordinal));
 
+    public static CardModel NewCard(int id) => (CardModel)Cards[id - 2].MutableClone();
+
     public static object Describe() => new
     {
         cards = Cards.Select(c => new
         {
-            id = c.Id.ToString(), type = c.Type.ToString(), target_type = c.TargetType.ToString(),
+            id = c.Id.ToString(), rarity = c.Rarity.ToString(),
+            type = c.Type.ToString(), target_type = c.TargetType.ToString(),
             effects = CardEffects[c.Id].Order(StringComparer.Ordinal).Select(k => k.ToLowerInvariant()),
         }),
         types = Type.Keys.Select(t => t.ToString()), targets = Target.Keys.Select(t => t.ToString()),

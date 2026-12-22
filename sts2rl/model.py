@@ -90,11 +90,18 @@ class CombatNet(nn.Module):
         self.transformer = CombatTransformer()
         self.scorer = MoveScorer()
         self.value = ValueHead()
+        # Some cards ask you to pick another card. These vectors tell the network that is
+        # happening: which card asked, and which cards are offered or already picked.
+        self.asked_by = nn.Embedding(len(card_vocab["card"]), 64)
+        self.zone = nn.Embedding(3, 64, padding_idx=0)
+        self.picked = nn.Parameter(torch.randn(64))
 
     def forward(self, obs):
         """Take an observation from FightSim. Return [batch, moves] scores and [batch] guesses."""
         cards, card_mask = self.cards(*obs.cards)
         enemies, enemy_mask = self.enemies(**obs.enemies)
         player = self.player(*obs.player)
+        player = player + obs.choosing.unsqueeze(1) * self.asked_by(obs.source)
+        cards = cards + self.zone(obs.zone) + obs.picked.unsqueeze(2) * self.picked
         out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask)
         return self.scorer(out, *obs.moves), self.value(out)

@@ -29,12 +29,23 @@ sealed class Battle : ICardSelectionDecisionSource
     [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
     private static extern RunState Copy(RunState source, RunRngSet rng, bool imagination);
 
-    public Battle(Encounter encounter, string seed, int hp, bool randomLoadout)
+    public Battle(Encounter encounter, string seed, int hp, bool randomLoadout, int[]? deck)
     {
         run = Copy(encounter.Template, new RunRngSet(seed), false);
         player = CombatView.PreparePlayer(run, hp);
         room = encounter.CreateRoom(run, this);
         if (randomLoadout) RandomLoadout.Add(player, encounter.Id, null);
+        if (deck != null)
+        {
+            foreach (var card in player.Deck.Cards.ToArray()) player.Deck.RemoveInternal(card);
+            foreach (int id in deck)
+            {
+                var card = Catalog.NewCard(id);
+                card.AssignOwner(player);
+                card.FloorAddedToDeck = 1;
+                player.Deck.AddInternal(card);
+            }
+        }
         run.PushRoom(room);
         action = room.Enter(run);
         WaitForDecision();
@@ -121,6 +132,8 @@ sealed class Battle : ICardSelectionDecisionSource
         if (choice != null)
         {
             frame.Choosing[row] = true;
+            frame.Picks[row, 0] = choice.Request.MinCount;
+            frame.Picks[row, 1] = choice.Request.MaxCount;
             if (choice.Request.Source is CardModel source) frame.Source[row] = Catalog.Card[source.Id];
             cards = hand.Concat(choice.Request.Candidates.Where(c => !hand.Contains(c))
                 .OrderBy(c => c.Id).ThenBy(c => c.CurrentUpgradeLevel)).ToArray();

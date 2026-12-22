@@ -15,11 +15,11 @@ def _buckets(rows, count=150):
 def write_page(folder, state, seconds, limit):
     """state is training, testing, finished, stopped or crashed."""
     log = folder / "log.csv"
-    rows = list(csv.DictReader(log.open())) if log.exists() else []
+    rows = list(csv.DictReader(log.read_text().splitlines())) if log.exists() else []
     tests = folder / "tests.jsonl"
     data = dict(name=folder.name.replace("-", " "), state=state, seconds=seconds, limit=limit, updated=time.time(),
                 moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows),
-                tests=[json.loads(line) for line in tests.open()] if tests.exists() else [])
+                tests=[json.loads(line) for line in tests.read_text().splitlines()] if tests.exists() else [])
     page = folder / "progress.tmp"
     page.write_text(PAGE.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")), encoding="utf-8")
     page.replace(folder / "progress.html")

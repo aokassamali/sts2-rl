@@ -33,6 +33,7 @@ class Observation:
     source: torch.Tensor
     zone: torch.Tensor
     picked: torch.Tensor
+    picks: torch.Tensor
 
     def to(self, device):
         def group(values):
@@ -40,7 +41,8 @@ class Observation:
 
         return Observation(group(self.cards), {k: v.to(device) for k, v in self.enemies.items()},
                            group(self.player), group(self.moves), self.choosing.to(device),
-                           self.source.to(device), self.zone.to(device), self.picked.to(device))
+                           self.source.to(device), self.zone.to(device), self.picked.to(device),
+                           self.picks.to(device))
 
 
 def _observation(data):
@@ -55,7 +57,7 @@ def _observation(data):
               tensor("player_power_amounts"))
     return Observation(tuple(map(tensor, CARDS)), {k: tensor(k) for k in ENEMIES}, player,
                        tuple(map(tensor, MOVES)), tensor("choosing"), tensor("source"),
-                       tensor("zone"), tensor("picked"))
+                       tensor("zone"), tensor("picked"), tensor("picks"))
 
 
 class Result(NamedTuple):
@@ -77,7 +79,8 @@ class Result(NamedTuple):
 
 
 class FightSim:
-    """Each slot reserves one next fight. Move 0 collects a win or error during entry
+    """Fights are (encounter, seed, hp) with an optional fourth item, a deck of card IDs.
+    Each slot reserves one next fight. Move 0 collects a win or error during entry
     without adding a decision. Exhausted slots accept only 0 and return None.
     """
 
@@ -113,11 +116,15 @@ class FightSim:
             header = json.loads(line)
             self.encounters = header["encounters"]
             self._vocabs(header["catalog"])
+            rarity = {c["id"]: c["rarity"] for c in header["catalog"]["cards"]}
+            self.ironclad = [(card, rarity[card]) for card in header["ironclad"]]
             self._frame = np.dtype([(a["name"], a["dtype"], tuple(a["shape"]))
                                     for a in header["arrays"]])
             self._request = np.zeros(slots, dtype=[("move", "<i4"), ("encounter", "<i4"),
                                                    ("hp", "<i4"), ("length", "<i4"),
-                                                   ("seed", f"S{header['seed_bytes']}")])
+                                                   ("seed", f"S{header['seed_bytes']}"),
+                                                   ("deck_size", "<i4"),
+                                                   ("deck", "<i4", header["max_deck"])])
         except BaseException:
             self.close()
             raise
@@ -138,12 +145,23 @@ class FightSim:
         if item is None:
             self._request["encounter"][row] = -1
             return None
-        number, (encounter, seed, hp) = item
+        number, fight = item
+        encounter, seed, hp, deck = (*fight, None) if len(fight) == 3 else fight
         seed = str(seed)
         raw = seed.encode()
         if len(raw) > self._request.dtype["seed"].itemsize:
             raise ValueError("Seed is too long for Sts2Bench")
-        self._request[row] = (0, self.encounters.index(encounter), hp, len(raw), raw)
+        self._request[row] = (0, self.encounters.index(encounter), hp, len(raw), raw, -1, 0)
+        if deck is not None:
+            ids = self._request["deck"][row]
+            if len(deck) > len(ids):
+                raise ValueError(f"Deck exceeds {len(ids)} cards")
+            self._request["deck_size"][row] = len(deck)
+            for i, card in enumerate(deck):
+                index = self.card_vocab["card"].get(card, 0)
+                if index < 2:
+                    raise ValueError(f"Unknown card {card}")
+                ids[i] = index
         return number, encounter, seed
 
     def _exchange(self, moves=None):

@@ -1,15 +1,18 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Sts2Sim.Core.Content;
 using Sts2Sim.Core.Models;
+using Sts2Sim.Core.Models.Characters;
 
 static class FightServer
 {
     // A command byte (0 reset, 1 step), then per slot four int32 values
-    // (move, encounter index, HP, seed length) and a padded UTF-8 seed.
-    private const int SeedBytes = 128;
-    private const int RequestBytes = 16 + SeedBytes;
+    // (move, encounter index, HP, seed length), a padded UTF-8 seed, then
+    // the deck size (-1 for the starter) and MaxDeck int32 card IDs.
+    private const int SeedBytes = 128, MaxDeck = 64;
+    private const int RequestBytes = 16 + SeedBytes + 4 * (1 + MaxDeck);
 
     public static int Run(string[] args)
     {
@@ -40,7 +43,9 @@ static class FightServer
         output.Write(JsonSerializer.SerializeToUtf8Bytes(new
         {
             catalog = Catalog.Describe(), encounters = encounters.Select(e => e.Id),
-            arrays = layout.Describe(), seed_bytes = SeedBytes,
+            ironclad = ModelDb.Character<Ironclad>().CardPool.AllCards
+                .Where(c => !c.IsMultiplayerOnly).Select(c => c.Id.ToString()),
+            arrays = layout.Describe(), seed_bytes = SeedBytes, max_deck = MaxDeck,
         }));
         output.WriteByte((byte)'\n');
 
@@ -121,7 +126,9 @@ static class FightServer
                 int hp = BinaryPrimitives.ReadInt32LittleEndian(data[8..]);
                 int length = BinaryPrimitives.ReadInt32LittleEndian(data[12..]);
                 string seed = Encoding.UTF8.GetString(data.Slice(16, length));
-                var next = new Battle(encounters[index], seed, hp, random);
+                var deck = MemoryMarshal.Cast<byte, int>(data[(16 + SeedBytes)..]);
+                var next = new Battle(encounters[index], seed, hp, random,
+                    deck[0] == -1 ? null : deck.Slice(1, deck[0]).ToArray());
                 battles[row] = next;
                 next.Observe(frame, row);
             }
