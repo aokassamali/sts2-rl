@@ -30,3 +30,13 @@ def ppo_loss(new_chances, old_chances, residuals):
     unclipped = ratio * residuals
     clipped = torch.clamp(ratio, 0.8, 1.2) * residuals
     return -torch.min(unclipped, clipped).mean()
+
+
+def entropy(chances):
+    """How unsure the network is, averaged over decisions. chances is [decisions, moves].
+
+    Rewarding a little of this keeps the agent trying moves it has mostly given up on.
+    """
+    # Fake moves have a chance of 0, and 0 * log(0) is nan.
+    logged = torch.log(chances.clamp(min=1e-9))
+    return -(chances * logged).sum(dim=1).mean()

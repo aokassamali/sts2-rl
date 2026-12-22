@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from sts2rl.loss import policy_loss, ppo_loss, value_loss
+from sts2rl.loss import entropy, policy_loss, ppo_loss, value_loss
 
 
 class ValueLossTests(unittest.TestCase):
@@ -69,6 +69,22 @@ class PPOLossTests(unittest.TestCase):
             loss(new).backward()
             grads.append(new.grad)
         torch.testing.assert_close(*grads)
+
+
+class EntropyTests(unittest.TestCase):
+    def test_average_over_decisions(self):
+        sure, no_idea = [0.97, 0.01, 0.01, 0.01], [0.25] * 4
+        self.assertAlmostEqual(entropy(torch.tensor([sure])).item(), 0.1677, places=4)
+        self.assertAlmostEqual(entropy(torch.tensor([sure, no_idea])).item(), 0.7770, places=4)
+
+    def test_fake_moves_change_nothing(self):
+        real = torch.tensor([[1.0, 2.0]])
+        padded = torch.tensor([[1.0, 2.0, float("-inf")]], requires_grad=True)
+        result = entropy(torch.softmax(padded, dim=1))
+        torch.testing.assert_close(result, entropy(torch.softmax(real, dim=1)))
+        result.backward()
+        self.assertTrue(torch.isfinite(padded.grad).all())
+        self.assertEqual(padded.grad[0, 2].item(), 0)
 
 
 if __name__ == "__main__":
