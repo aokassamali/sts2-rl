@@ -1,0 +1,1040 @@
+diff --git a/src/Sts2Sim.Core/Hooks/Hook.cs b/src/Sts2Sim.Core/Hooks/Hook.cs
+index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f12e16d75 100644
+--- a/src/Sts2Sim.Core/Hooks/Hook.cs
++++ b/src/Sts2Sim.Core/Hooks/Hook.cs
+@@ -26,5 +26,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldFlush))) continue;
+             if (!model.ShouldFlush(player)) return false;
+         }
+@@ -36,5 +36,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldProcurePotion))) continue;
+             if (!model.ShouldProcurePotion(potion, player)) return false;
+         }
+@@ -47,5 +47,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterItemPurchased))) continue;
+             await model.AfterItemPurchased(player, itemPurchased, goldSpent);
+             model.InvokeExecutionFinished();
+@@ -57,5 +57,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.TryModifyCardBeingAddedToDeck))) continue;
+             if (model.TryModifyCardBeingAddedToDeck(card, out CardModel? replacement) && replacement is not null)
+             {
+@@ -71,5 +71,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyMerchantCardCreationResults))) continue;
+             model.ModifyMerchantCardCreationResults(player, cards);
+         }
+@@ -80,10 +80,10 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyGeneratedMap))) continue;
+             map = model.ModifyGeneratedMap(runState, map, actIndex);
+         }
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyGeneratedMapLate))) continue;
+             map = model.ModifyGeneratedMapLate(runState, map, actIndex);
+         }
+@@ -95,5 +95,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterMapGenerated))) continue;
+             await model.AfterMapGenerated(map, actIndex);
+             model.InvokeExecutionFinished();
+@@ -105,5 +105,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeCardRemoved))) continue;
+             await model.BeforeCardRemoved(card);
+             model.InvokeExecutionFinished();
+@@ -115,5 +115,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterActEntered))) continue;
+             await model.AfterActEntered();
+             model.InvokeExecutionFinished();
+@@ -126,5 +126,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeRoomEntered))) continue;
+             await model.BeforeRoomEntered(room);
+             model.InvokeExecutionFinished();
+@@ -136,5 +136,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterRoomEntered))) continue;
+             await model.AfterRoomEntered(room);
+             model.InvokeExecutionFinished();
+@@ -150,5 +150,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyRestSiteHealAmount))) continue;
+             result = model.ModifyRestSiteHealAmount(creature, result);
+         }
+@@ -161,5 +161,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterRestSiteHeal))) continue;
+             await model.AfterRestSiteHeal(player, isMimicked);
+             model.InvokeExecutionFinished();
+@@ -173,5 +173,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.TryModifyRestSiteHealRewards))) continue;
+             if (model.TryModifyRestSiteHealRewards(player, rewards, isMimicked))
+             {
+@@ -189,5 +189,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyAvailableRestSiteDecisions))) continue;
+             model.ModifyAvailableRestSiteDecisions(runState, player, decisions);
+         }
+@@ -199,5 +199,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyGoldGained))) continue;
+             result = item.ModifyGoldGained(player, result);
+         }
+@@ -209,5 +209,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterGoldGained))) continue;
+             await model.AfterGoldGained(player);
+             model.InvokeExecutionFinished();
+@@ -224,5 +224,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyMerchantPrice))) continue;
+             result = model.ModifyMerchantPrice(player, entry, result);
+         }
+@@ -236,5 +236,6 @@ public static class Hook
+         Player player) =>
+         runState.IterateHookListeners(null)
+-            .Any(model => IsEligibleHookListener(model) && model.ShouldRefillMerchantEntry(entry, player));
++            .Any(model => ShouldDispatch(model, nameof(AbstractModel.ShouldRefillMerchantEntry)) &&
++                model.ShouldRefillMerchantEntry(entry, player));
+ 
+     public static void ModifyRewards(IRunState runState, Player player, List<Reward> rewards, RoomType roomType)
+@@ -242,5 +243,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(player.Creature.CombatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyRewards))) continue;
+             model.ModifyRewards(player, rewards, roomType);
+         }
+@@ -251,10 +252,10 @@ public static class Hook
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, nameof(AbstractModel.ModifyCardRewardCreationOptions))) continue;
+             options = listener.ModifyCardRewardCreationOptions(player, options);
+         }
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, nameof(AbstractModel.ModifyCardRewardCreationOptionsLate))) continue;
+             options = listener.ModifyCardRewardCreationOptionsLate(player, options);
+         }
+@@ -266,5 +267,5 @@ public static class Hook
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, nameof(AbstractModel.BeforeCombatRewardOffered))) continue;
+             await listener.BeforeCombatRewardOffered(rewards, room);
+             listener.InvokeExecutionFinished();
+@@ -278,5 +279,7 @@ public static class Hook
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, late
++                    ? nameof(AbstractModel.TryModifyCardRewardOptionsLate)
++                    : nameof(AbstractModel.TryModifyCardRewardOptions))) continue;
+             bool changed = late ? listener.TryModifyCardRewardOptionsLate(player, options, creationOptions)
+                 : listener.TryModifyCardRewardOptions(player, options, creationOptions);
+@@ -307,5 +310,5 @@ public static class Hook
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, nameof(AbstractModel.TryModifyCardRewardOptionLate))) continue;
+             CardModel? candidate = listener.TryModifyCardRewardOptionLate(runState, player, current, creationOptions);
+             if (candidate is not null)
+@@ -328,4 +331,5 @@ public static class Hook
+         foreach (AbstractModel modifier in modifiers)
+         {
++            if (!HandlesHook(modifier, nameof(AbstractModel.AfterModifyingCardRewardOptions))) continue;
+             modifier.AfterModifyingCardRewardOptions(runState, player, options);
+             modifier.InvokeExecutionFinished();
+@@ -354,5 +358,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPotionProcured))) continue;
+             await model.AfterPotionProcured(potion);
+             model.InvokeExecutionFinished();
+@@ -364,5 +368,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPotionDiscarded))) continue;
+             await model.AfterPotionDiscarded(potion);
+             model.InvokeExecutionFinished();
+@@ -375,5 +379,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.TryModifyCardRewardAlternatives))) continue;
+             model.TryModifyCardRewardAlternatives(player, reward, alternatives);
+         }
+@@ -385,5 +389,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.TryEnableCardRewardReroll))) continue;
+             canReroll |= model.TryEnableCardRewardReroll(player, reward);
+         }
+@@ -394,5 +398,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPotionUsed))) continue;
+             await model.AfterPotionUsed(potion, player);
+             model.InvokeExecutionFinished();
+@@ -404,5 +408,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterStarsGained))) continue;
+             await model.AfterStarsGained(amount, gainer);
+             model.InvokeExecutionFinished();
+@@ -414,5 +418,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterStarsSpent))) continue;
+             await model.AfterStarsSpent(amount, spender);
+             model.InvokeExecutionFinished();
+@@ -424,5 +428,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterEnergySpent))) continue;
+             await model.AfterEnergySpent(card, amount);
+             model.InvokeExecutionFinished();
+@@ -435,5 +439,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyUnknownMapPointRoomTypes))) continue;
+             readOnlySet = item.ModifyUnknownMapPointRoomTypes(readOnlySet);
+         }
+@@ -445,5 +449,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyNextEvent))) continue;
+             currentEvent = model.ModifyNextEvent(currentEvent);
+         }
+@@ -455,5 +459,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyOddsIncreaseForUnrolledRoomType))) continue;
+             oddsIncrease = item.ModifyOddsIncreaseForUnrolledRoomType(roomType, oddsIncrease);
+         }
+@@ -468,5 +472,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldForcePotionReward))) continue;
+             flag = flag || item.ShouldForcePotionReward(roomType);
+         }
+@@ -478,5 +482,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldProceedToNextMapPoint))) continue;
+             if (!item.ShouldProceedToNextMapPoint())
+             {
+@@ -492,5 +496,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldAllowFreeTravel))) continue;
+             flag = flag || item.ShouldAllowFreeTravel();
+         }
+@@ -503,5 +507,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldGenerateTreasure))) continue;
+             if (!model.ShouldGenerateTreasure(player))
+             {
+@@ -518,5 +522,5 @@ public static class Hook
+         foreach (AbstractModel listener in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(listener)) continue;
++            if (!ShouldDispatch(listener, nameof(AbstractModel.ShouldAllowAncient))) continue;
+             result &= listener.ShouldAllowAncient(runState, player, ancientEvent);
+         }
+@@ -541,4 +545,13 @@ public static class Hook
+             yield break;
+         }
++        // RunState adds only the active players' inventories already captured in combat order.
++        // An absent/inactive player or a custom run can still supply extra listeners.
++        if (concrete.RunState is RunState run && run.Players.All(player =>
++                player.IsActiveForHooks && concrete.Allies.Contains(player.Creature)))
++        {
++            foreach (AbstractModel model in concrete.IterateHookListeners(includePlayerInventory: true))
++                yield return model;
++            yield break;
++        }
+         List<AbstractModel> ordered = concrete.IterateHookListeners(includePlayerInventory: true).ToList();
+         var inCombat = new HashSet<AbstractModel>(ordered, ReferenceEqualityComparer.Instance);
+@@ -552,4 +565,12 @@ public static class Hook
+     }
+ 
++    // Test at dispatch time: earlier listeners can change eligibility and subscriptions.
++    // Use only for neutral base implementations with no other per-listener work.
++    private static bool ShouldDispatch(AbstractModel model, string hook) =>
++        IsEligibleHookListener(model) && HandlesHook(model, hook);
++
++    private static bool HandlesHook(AbstractModel model, string hook) =>
++        model.HasExecutionFinishedSubscribers || HookOverrideIndex.MayOverride(model, hook);
++
+     // Source iterators and materialized arrays remain RAW candidates. Qualification is fresh
+     // at each actual dispatch, matching native yield-time Contains without changing capture.
+@@ -606,5 +627,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterOrbChanneled))) continue;
+             await model.AfterOrbChanneled(player, orb);
+             model.InvokeExecutionFinished();
+@@ -617,5 +638,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterOrbEvoked))) continue;
+             await model.AfterOrbEvoked(orb, targets);
+             model.InvokeExecutionFinished();
+@@ -633,5 +654,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyOrbPassiveTriggerCounts))) continue;
+             int before = result;
+             result = model.ModifyOrbPassiveTriggerCounts(orb, result);
+@@ -663,5 +684,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyOrbValue))) continue;
+             result = model.ModifyOrbValue(orb, result);
+         }
+@@ -673,5 +694,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.RunState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeCombatStart))) continue;
+             await model.BeforeCombatStart();
+             model.InvokeExecutionFinished();
+@@ -679,5 +700,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.RunState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeCombatStartLate))) continue;
+             await model.BeforeCombatStartLate();
+             model.InvokeExecutionFinished();
+@@ -689,5 +710,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(null))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldDisableRemainingRestSiteOptions))) continue;
+             if (!model.ShouldDisableRemainingRestSiteOptions(player)) return false;
+         }
+@@ -699,5 +720,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCreatureAddedToCombat))) continue;
+             await model.AfterCreatureAddedToCombat(creature);
+             model.InvokeExecutionFinished();
+@@ -709,5 +730,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.RunState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCombatVictoryEarly))) continue;
+             await model.AfterCombatVictoryEarly();
+             model.InvokeExecutionFinished();
+@@ -715,5 +736,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.RunState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCombatVictory))) continue;
+             await model.AfterCombatVictory();
+             model.InvokeExecutionFinished();
+@@ -725,5 +746,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.RunState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCombatEnd))) continue;
+             await model.AfterCombatEnd();
+             model.InvokeExecutionFinished();
+@@ -735,4 +756,5 @@ public static class Hook
+         foreach (CardModel card in persistentDeckCards)
+         {
++            if (!HandlesHook(card, nameof(AbstractModel.AfterCombatEnd))) continue;
+             await card.AfterCombatEnd();
+             card.InvokeExecutionFinished();
+@@ -743,5 +765,6 @@ public static class Hook
+     {
+         return IterateCombatHookListeners(combatState)
+-            .Any(model => IsEligibleHookListener(model) && model.ShouldTakeExtraTurn(player));
++            .Any(model => ShouldDispatch(model, nameof(AbstractModel.ShouldTakeExtraTurn)) &&
++                model.ShouldTakeExtraTurn(player));
+     }
+ 
+@@ -750,5 +773,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterTakingExtraTurn))) continue;
+             await model.AfterTakingExtraTurn(player);
+             model.InvokeExecutionFinished();
+@@ -763,5 +786,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeSideTurnStart))) continue;
+             await model.BeforeSideTurnStart(side, participants);
+             model.InvokeExecutionFinished();
+@@ -773,5 +796,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPlayerTurnStartEarly))) continue;
+             await model.AfterPlayerTurnStartEarly(player);
+             model.InvokeExecutionFinished();
+@@ -779,5 +802,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPlayerTurnStart))) continue;
+             await model.AfterPlayerTurnStart(player);
+             model.InvokeExecutionFinished();
+@@ -790,5 +813,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPlayerTurnStartLate))) continue;
+             await model.AfterPlayerTurnStartLate(player);
+             model.InvokeExecutionFinished();
+@@ -803,5 +826,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterSideTurnStart))) continue;
+             await model.AfterSideTurnStart(side, participants);
+             model.InvokeExecutionFinished();
+@@ -810,5 +833,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterSideTurnStartLate))) continue;
+             await model.AfterSideTurnStartLate(side, participants);
+             model.InvokeExecutionFinished();
+@@ -824,5 +847,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterAutoPrePlayPhaseEnteredEarly))) continue;
+             await model.AfterAutoPrePlayPhaseEnteredEarly(player);
+             model.InvokeExecutionFinished();
+@@ -831,5 +854,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterAutoPrePlayPhaseEntered))) continue;
+             await model.AfterAutoPrePlayPhaseEntered(player);
+             model.InvokeExecutionFinished();
+@@ -838,5 +861,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterAutoPrePlayPhaseEnteredLate))) continue;
+             await model.AfterAutoPrePlayPhaseEnteredLate(player);
+             model.InvokeExecutionFinished();
+@@ -850,5 +873,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterAutoPostPlayPhaseEntered))) continue;
+             await model.AfterAutoPostPlayPhaseEntered(player);
+             model.InvokeExecutionFinished();
+@@ -920,5 +943,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterSideTurnEndLate))) continue;
+             await model.AfterSideTurnEndLate(side, participants);
+             model.InvokeExecutionFinished();
+@@ -930,5 +953,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterEnergyReset))) continue;
+             await model.AfterEnergyReset(player);
+             model.InvokeExecutionFinished();
+@@ -937,5 +960,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterEnergyResetLate))) continue;
+             await model.AfterEnergyResetLate(player);
+             model.InvokeExecutionFinished();
+@@ -947,5 +970,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldPlayerResetEnergy))) continue;
+             if (!item.ShouldPlayerResetEnergy(player))
+             {
+@@ -962,5 +985,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyMaxEnergy))) continue;
+             num = item.ModifyMaxEnergy(player, num);
+         }
+@@ -977,5 +1000,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyXValue))) continue;
+             result = model.ModifyXValue(card, result);
+         }
+@@ -988,5 +1011,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeHandDraw))) continue;
+             await model.BeforeHandDraw(player);
+             model.InvokeExecutionFinished();
+@@ -1033,5 +1056,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldDraw))) continue;
+             if (!model.ShouldDraw(player, fromHandDraw))
+             {
+@@ -1049,5 +1072,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardDrawnEarly))) continue;
+             await model.AfterCardDrawnEarly(card, fromHandDraw);
+             model.InvokeExecutionFinished();
+@@ -1056,5 +1079,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardDrawn))) continue;
+             await model.AfterCardDrawn(card, fromHandDraw);
+             model.InvokeExecutionFinished();
+@@ -1066,5 +1089,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardDiscarded))) continue;
+             await model.AfterCardDiscarded(card);
+             model.InvokeExecutionFinished();
+@@ -1082,4 +1105,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
++            if (!HandlesHook(model, nameof(AbstractModel.AfterCardGenerated))) continue;
+             await model.AfterCardGenerated(card, creator);
+             model.InvokeExecutionFinished();
+@@ -1096,5 +1120,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardGeneratedForCombat))) continue;
+             await model.AfterCardGeneratedForCombat(card, creator);
+             model.InvokeExecutionFinished();
+@@ -1129,4 +1153,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
++            if (!HandlesHook(model, nameof(AbstractModel.AfterCardOwnerChanged))) continue;
+             await model.AfterCardOwnerChanged(card, oldOwner);
+             model.InvokeExecutionFinished();
+@@ -1169,5 +1194,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.TryModifyKeywordsInCombat))) continue;
+             model.TryModifyKeywordsInCombat(card, keywords);
+         }
+@@ -1270,5 +1295,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldEtherealTrigger))) continue;
+             if (!model.ShouldEtherealTrigger(card)) return false;
+         }
+@@ -1280,5 +1305,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeCardPlayed))) continue;
+             await model.BeforeCardPlayed(cardPlay);
+             model.InvokeExecutionFinished();
+@@ -1290,5 +1315,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldPlay))) continue;
+             if (!model.ShouldPlay(card, isAutoPlay))
+             {
+@@ -1311,5 +1336,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyCardPlayCount))) continue;
+             int before = result;
+             result = model.ModifyCardPlayCount(card, target, result);
+@@ -1350,5 +1375,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ModifyCardPlayResultLocation))) continue;
+             CardLocation before = result;
+             result = model.ModifyCardPlayResultLocation(card, isAutoPlay, resources, result);
+@@ -1370,4 +1395,5 @@ public static class Hook
+         foreach (AbstractModel model in modifiers.ToArray())
+         {
++            if (!HandlesHook(model, nameof(AbstractModel.AfterModifyingCardPlayResultLocation))) continue;
+             await model.AfterModifyingCardPlayResultLocation(card, location);
+             model.InvokeExecutionFinished();
+@@ -1379,5 +1405,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardPlayed))) continue;
+             await model.AfterCardPlayed(cardPlay);
+             model.InvokeExecutionFinished();
+@@ -1386,5 +1412,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardPlayedLate))) continue;
+             await model.AfterCardPlayedLate(cardPlay);
+             model.InvokeExecutionFinished();
+@@ -1401,5 +1427,5 @@ public static class Hook
+         foreach (AbstractModel model in listeners)
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterDiedToDoom))) continue;
+             await model.AfterDiedToDoom(creatures);
+             model.InvokeExecutionFinished();
+@@ -1411,5 +1437,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeFlush))) continue;
+             await model.BeforeFlush(player);
+             model.InvokeExecutionFinished();
+@@ -1418,5 +1444,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeFlushLate))) continue;
+             await model.BeforeFlushLate(player);
+             model.InvokeExecutionFinished();
+@@ -1429,5 +1455,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterFlush))) continue;
+             await model.AfterFlush(player, flushedCards, retainedCards);
+             model.InvokeExecutionFinished();
+@@ -1443,5 +1469,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterForge))) continue;
+             await model.AfterForge(amount, forger, source);
+             model.InvokeExecutionFinished();
+@@ -1453,5 +1479,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterShuffle))) continue;
+             await model.AfterShuffle(player);
+             model.InvokeExecutionFinished();
+@@ -1463,5 +1489,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterHandEmptied))) continue;
+             await model.AfterHandEmptied(player);
+             model.InvokeExecutionFinished();
+@@ -1476,5 +1502,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCardExhausted))) continue;
+             await model.AfterCardExhausted(card, causedByEthereal);
+             model.InvokeExecutionFinished();
+@@ -1486,5 +1512,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeAttack))) continue;
+             await model.BeforeAttack(command);
+             model.InvokeExecutionFinished();
+@@ -1496,5 +1522,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterAttack))) continue;
+             await model.AfterAttack(command);
+             model.InvokeExecutionFinished();
+@@ -1507,5 +1533,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyAttackHitCount))) continue;
+             hitCount = item.ModifyAttackHitCount(command, hitCount);
+         }
+@@ -1534,5 +1560,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeDamageReceived))) continue;
+             await model.BeforeDamageReceived(target, amount, props, dealer, cardSource);
+             model.InvokeExecutionFinished();
+@@ -1560,5 +1586,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterDamageReceived))) continue;
+             await model.AfterDamageReceived(target, result, props, dealer, cardSource);
+             model.InvokeExecutionFinished();
+@@ -1572,5 +1598,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterCurrentHpChanged))) continue;
+             await model.AfterCurrentHpChanged(creature, delta);
+             model.InvokeExecutionFinished();
+@@ -1588,5 +1614,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterDamageGiven))) continue;
+             await model.AfterDamageGiven(dealer, result, props, target, cardSource);
+             model.InvokeExecutionFinished();
+@@ -1602,5 +1628,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldDie))) continue;
+             if (!model.ShouldDie(target))
+             {
+@@ -1620,5 +1646,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldDieLate))) continue;
+             if (!model.ShouldDieLate(target))
+             {
+@@ -1644,5 +1670,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeDeath))) continue;
+             await model.BeforeDeath(target);
+             model.InvokeExecutionFinished();
+@@ -1661,5 +1687,5 @@ public static class Hook
+         foreach (AbstractModel model in runState.IterateHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterDeath))) continue;
+             await model.AfterDeath(target, wasRemovalPrevented);
+             model.InvokeExecutionFinished();
+@@ -1687,5 +1713,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.IterateHookListeners().ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldPowerBeRemovedOnDeath))) continue;
+             if (!model.ShouldPowerBeRemovedOnDeath(power))
+             {
+@@ -1752,5 +1778,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyDamageAdditive))) continue;
+             decimal delta = item.ModifyDamageAdditive(target, result, props, dealer, cardSource, cardPlay);
+             result += delta;
+@@ -1763,5 +1789,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyDamageMultiplicative))) continue;
+             decimal factor = item.ModifyDamageMultiplicative(target, result, props, dealer, cardSource, cardPlay);
+             result *= factor;
+@@ -1775,5 +1801,5 @@ public static class Hook
+         foreach (AbstractModel item in runState.IterateHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyDamageCap))) continue;
+             decimal itemCap = item.ModifyDamageCap(target, props, dealer, cardSource, cardPlay);
+             if (itemCap < cap)
+@@ -1808,9 +1834,9 @@ public static class Hook
+         List<AbstractModel> changed = new();
+ 
+-        void Round(Func<AbstractModel, decimal, decimal> modify)
++        void Round(string hook, Func<AbstractModel, decimal, decimal> modify)
+         {
+             foreach (AbstractModel item in runState.IterateHookListeners(combatState))
+             {
+-                if (!IsEligibleHookListener(item)) continue;
++                if (!ShouldDispatch(item, hook)) continue;
+                 decimal before = result;
+                 result = modify(item, result);
+@@ -1824,12 +1850,16 @@ public static class Hook
+         if (phases.HasFlag(HpLossHookPhase.BeforeOsty))
+         {
+-            Round((item, value) => item.ModifyHpLostBeforeOsty(target, value, props, dealer, cardSource));
+-            Round((item, value) => item.ModifyHpLostBeforeOstyLate(target, value, props, dealer, cardSource));
++            Round(nameof(AbstractModel.ModifyHpLostBeforeOsty),
++                (item, value) => item.ModifyHpLostBeforeOsty(target, value, props, dealer, cardSource));
++            Round(nameof(AbstractModel.ModifyHpLostBeforeOstyLate),
++                (item, value) => item.ModifyHpLostBeforeOstyLate(target, value, props, dealer, cardSource));
+         }
+ 
+         if (phases.HasFlag(HpLossHookPhase.AfterOsty))
+         {
+-            Round((item, value) => item.ModifyHpLostAfterOsty(target, value, props, dealer, cardSource));
+-            Round((item, value) => item.ModifyHpLostAfterOstyLate(target, value, props, dealer, cardSource));
++            Round(nameof(AbstractModel.ModifyHpLostAfterOsty),
++                (item, value) => item.ModifyHpLostAfterOsty(target, value, props, dealer, cardSource));
++            Round(nameof(AbstractModel.ModifyHpLostAfterOstyLate),
++                (item, value) => item.ModifyHpLostAfterOstyLate(target, value, props, dealer, cardSource));
+         }
+ 
+@@ -1869,5 +1899,5 @@ public static class Hook
+         foreach (AbstractModel item in combatState.IterateHookListeners())
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyUnblockedDamageTarget))) continue;
+             target = item.ModifyUnblockedDamageTarget(target, amount, props, dealer);
+         }
+@@ -1882,5 +1912,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifySummonAmount))) continue;
+             result = item.ModifySummonAmount(summoner, result, source);
+         }
+@@ -1893,5 +1923,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterSummon))) continue;
+             await model.AfterSummon(summoner, amount);
+             model.InvokeExecutionFinished();
+@@ -1903,5 +1933,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterOstyRevived))) continue;
+             await model.AfterOstyRevived(osty);
+             model.InvokeExecutionFinished();
+@@ -1918,5 +1948,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforeBlockGained))) continue;
+             await model.BeforeBlockGained(creature, amount, props, cardSource);
+             model.InvokeExecutionFinished();
+@@ -1933,5 +1963,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterBlockGained))) continue;
+             await model.AfterBlockGained(creature, amount, props, cardSource);
+             model.InvokeExecutionFinished();
+@@ -1953,5 +1983,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyBlockAdditive))) continue;
+             decimal delta = item.ModifyBlockAdditive(target, result, props, cardSource, cardPlay);
+             result += delta;
+@@ -1964,5 +1994,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyBlockMultiplicative))) continue;
+             decimal factor = item.ModifyBlockMultiplicative(target, result, props, cardSource, cardPlay);
+             result *= factor;
+@@ -2003,5 +2033,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyPowerAmountGivenAdditive))) continue;
+             decimal delta = item.ModifyPowerAmountGivenAdditive(power, giver, num, target, cardSource);
+             num += delta;
+@@ -2013,5 +2043,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ModifyPowerAmountGivenMultiplicative))) continue;
+             decimal factor = item.ModifyPowerAmountGivenMultiplicative(power, giver, num, target, cardSource);
+             num *= factor;
+@@ -2031,5 +2061,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.TryModifyPowerAmountReceived))) continue;
+             if (item.TryModifyPowerAmountReceived(canonicalPower, target, num, giver, out decimal modifiedAmount))
+             {
+@@ -2061,5 +2091,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.BeforePowerAmountChanged))) continue;
+             await model.BeforePowerAmountChanged(power, amount, target, applier, cardSource);
+             model.InvokeExecutionFinished();
+@@ -2072,5 +2102,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterPowerAmountChanged))) continue;
+             await model.AfterPowerAmountChanged(power, amount, applier, cardSource);
+             model.InvokeExecutionFinished();
+@@ -2094,5 +2124,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateBlockClearListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldClearBlock))) continue;
+             if (!item.ShouldClearBlock(creature))
+             {
+@@ -2123,5 +2153,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterBlockCleared))) continue;
+             await model.AfterBlockCleared(creature);
+             model.InvokeExecutionFinished();
+@@ -2136,5 +2166,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateDirectCombatHookListeners(combatState).ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.AfterBlockBroken))) continue;
+             await model.AfterBlockBroken(target, breaker);
+             model.InvokeExecutionFinished();
+@@ -2146,5 +2176,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldAllowHitting))) continue;
+             if (!item.ShouldAllowHitting(creature))
+             {
+@@ -2162,4 +2192,5 @@ public static class Hook
+         foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
+         {
++            if (!HandlesHook(model, nameof(AbstractModel.ShouldDisappearFromDoom))) continue;
+             if (!model.ShouldDisappearFromDoom())
+             {
+@@ -2175,5 +2206,5 @@ public static class Hook
+         foreach (AbstractModel model in combatState.IterateHookListeners().ToArray())
+         {
+-            if (!IsEligibleHookListener(model)) continue;
++            if (!ShouldDispatch(model, nameof(AbstractModel.ShouldCreatureBeRemovedFromCombatAfterDeath))) continue;
+             if (!model.ShouldCreatureBeRemovedFromCombatAfterDeath(creature))
+             {
+@@ -2189,5 +2220,5 @@ public static class Hook
+         foreach (AbstractModel item in IterateDirectCombatHookListeners(combatState))
+         {
+-            if (!IsEligibleHookListener(item)) continue;
++            if (!ShouldDispatch(item, nameof(AbstractModel.ShouldStopCombatFromEnding))) continue;
+             if (item.ShouldStopCombatFromEnding())
+             {
+diff --git a/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs b/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
+index 0f44779d757b049941a6c11d91ddc3e3a3242e9b..b0dde379f03fad1317240352e1bef30b4658f513 100644
+--- a/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
++++ b/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
+@@ -7,9 +7,31 @@ namespace Sts2Sim.Core.Hooks;
+ 
+ /// <summary>
+-/// Immutable type capabilities for the three neutral cost slots and two completed-Task
+-/// pile slots. No instance, eligibility, notification or Hook result is cached.
++/// Immutable type capabilities for neutral hooks, including the specialized cost and pile slots.
++/// No instance, eligibility, notification or Hook result is cached.
+ /// </summary>
+ internal static class HookOverrideIndex
+ {
++    private static readonly ConcurrentDictionary<Type, HashSet<string>> Overrides = new();
++
++    internal static bool MayOverride(AbstractModel model, string hook) =>
++        Overrides.GetOrAdd(model.GetType(), FindOverrides).Contains(hook);
++
++    private static HashSet<string> FindOverrides(Type type)
++    {
++        // Group overloads: e.g. AfterDeath(target, prevented) calls AfterDeath(target).
++        // Walk each declaration so a hidden method cannot mask an inherited override.
++        var names = new HashSet<string>(StringComparer.Ordinal);
++        for (Type? current = type; current is not null && current != typeof(AbstractModel); current = current.BaseType)
++        {
++            foreach (MethodInfo method in current.GetMethods(BindingFlags.Instance |
++                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
++            {
++                if (method.IsVirtual && method.GetBaseDefinition().DeclaringType == typeof(AbstractModel))
++                    names.Add(method.Name);
++            }
++        }
++        return names;
++    }
++
+     [Flags]
+     internal enum CostSlot : byte { Energy = 1, EnergyLate = 2, Star = 4, All = 7 }
+diff --git a/src/Sts2Sim.Core/Models/AbstractModel.cs b/src/Sts2Sim.Core/Models/AbstractModel.cs
+index c324c739728541542317bd74c4f01cad3ae99be6..3e3a93656c6fbf0b6b88b675a10411b75d64ecdc 100644
+--- a/src/Sts2Sim.Core/Models/AbstractModel.cs
++++ b/src/Sts2Sim.Core/Models/AbstractModel.cs
+@@ -56,4 +56,6 @@ public abstract class AbstractModel : IComparable<AbstractModel>
+     public event Action<AbstractModel>? ExecutionFinished;
+ 
++    internal bool HasExecutionFinishedSubscribers => ExecutionFinished is not null;
++
+     protected AbstractModel()
+     {

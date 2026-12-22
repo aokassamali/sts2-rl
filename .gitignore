@@ -1,4 +1,6 @@
 third_party/
+sim/**/bin/
+sim/**/obj/
 
 .env
 .env.*
