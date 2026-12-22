@@ -1,6 +1,7 @@
 using Sts2Sim.Core.Entities.Players;
 using Sts2Sim.Core.Map;
 using Sts2Sim.Core.Models;
+using Sts2Sim.Core.Models.Relics;
 using Sts2Sim.Core.Runs;
 
 enum ChoiceKind { Fight = 1, CardPick, CardReward, Map, Rest, Shop, Event, Treasure, OtherReward }
@@ -49,6 +50,23 @@ sealed class RunArrays(Layout layout, int n, int cards)
             {
                 counters[row, i] = -1;
                 continue;
+            }
+            // These combat badges aren't in VisibleContentProjection. Count
+            // completed plays, not plays started (a selection may be pending).
+            if (player.PlayerCombatState is { } combat && kind is ChoiceKind.Fight or ChoiceKind.CardPick)
+            {
+                switch (relic)
+                {
+                    case Kusarigama or Shuriken or OrnamentalFan or Kunai:
+                        counters[row, i] = combat.AttackCardsPlayedThisTurn % 3;
+                        continue;
+                    case LetterOpener:
+                        counters[row, i] = combat.SkillCardsPlayedThisTurn % 3;
+                        continue;
+                    case Pocketwatch watch:
+                        counters[row, i] = watch.CardsPlayedThisTurnSnapshot;
+                        continue;
+                }
             }
             foreach (var value in VisibleContentProjection.ForRelic(relic).Values)
                 if (value.Name == "DisplayAmount") counters[row, i] = int.Parse(value.Value);

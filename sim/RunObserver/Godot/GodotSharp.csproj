@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Version>4.5.1.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Stubs>../../../third_party/sts2-cli/src/GodotStubs</Stubs>
+  </PropertyGroup>
+  <!-- Use the CLI stubs verbatim except for opening two types for extension.
+       Both generated sources and the replacement assembly are local to the observer. -->
+  <ItemGroup>
+    <Compile Include="$(Stubs)/*.cs" Exclude="$(Stubs)/Core.cs;$(Stubs)/Math.cs" />
+    <Compile Include="$(IntermediateOutputPath)Core.cs;$(IntermediateOutputPath)Math.cs" />
+  </ItemGroup>
+  <Target Name="ExtendStubs" BeforeTargets="CoreCompile">
+    <Exec Command="sed 's/^public class GodotObject$/public partial class GodotObject/' $(Stubs)/Core.cs &gt; $(IntermediateOutputPath)Core.cs" />
+    <Exec Command="sed 's/^public static class Mathf$/public static partial class Mathf/' $(Stubs)/Math.cs &gt; $(IntermediateOutputPath)Math.cs" />
+  </Target>
+</Project>

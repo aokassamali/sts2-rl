@@ -98,7 +98,15 @@ static class Catalog
     {
         private readonly Dictionary<(int Id, int Cost, bool Upgraded, string Key, decimal Base), int> cache = new();
 
-        public void Clear() => cache.Clear();
+        private bool live;
+
+        public void Clear(bool inCombat)
+        {
+            cache.Clear();
+            // CombatState stays attached through the reward screen. Deck and
+            // reward cards should show base values there (e.g. Strike Dummy).
+            live = inCombat;
+        }
 
         public Face Read(CardModel card)
         {
@@ -110,7 +118,7 @@ static class Catalog
                 string key = keys[i];
                 decimal value = (decimal)CardFaceBaseValues.Get(card, key);
                 bool damage = key == "Damage" && card.Type == CardType.Attack;
-                if ((damage || key == "Block") && card.CombatState is { } state)
+                if (live && (damage || key == "Block") && card.CombatState is { } state)
                 {
                     var input = (id, cost, card.IsUpgraded, key, value);
                     bool share = card.Enchantments.Count == 0;

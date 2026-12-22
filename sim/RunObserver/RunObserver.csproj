@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Cli>../../third_party/sts2-cli</Cli>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Godot/**/*.cs" />
+    <ProjectReference Include="Godot/GodotSharp.csproj" />
+    <Reference Include="Sts2Headless" HintPath="$(Cli)/src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(Cli)/lib/0Harmony.dll" Private="false" />
+    <Reference Include="sts2" HintPath="$(Cli)/lib/sts2.dll" Private="false" />
+  </ItemGroup>
+</Project>

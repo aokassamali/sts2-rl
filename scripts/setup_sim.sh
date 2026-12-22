@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 repo=third_party/sts2-sim
 tag=v0.111.0.4
 commit=5ca9c4b12be6433eb1a0e6990d039327400ccdc9
-patch="$PWD/patches/sts2-sim-speed.patch"
+speed="$PWD/patches/sts2-sim-speed.patch"
+fixes="$PWD/patches/sts2-sim-fixes.patch"
 if [[ ! -e "$repo" ]]; then
     taskset -c 0 git clone --depth 1 --branch "$tag" https://github.com/iRyougi/sts2-sim.git "$repo"
 fi
@@ -16,26 +17,40 @@ if [[ "$actual" != "$commit" ]]; then
 fi
 
 dirty_checkout() {
-    echo "$repo has local changes outside the supported speed patches. Leaving it untouched." >&2
+    echo "$repo has local changes outside the supported patches. Leaving it untouched." >&2
     exit 1
 }
 
-# Accept only the exact unstaged patch, its old hooks-only version, or a clean tree.
+# Accept exactly clean, the original hooks only, speed, or speed + fixes.
 export GIT_OPTIONAL_LOCKS=0
 git -C "$repo" diff --cached --quiet || dirty_checkout
 untracked=$(git -C "$repo" ls-files --others --exclude-standard)
 [[ -z "$untracked" ]] || dirty_checkout
-changes=$(git -C "$repo" diff --full-index -U2 --no-ext-diff --no-textconv --no-color \
-    --src-prefix=a/ --dst-prefix=b/)
+diff_args=(--full-index -U2 --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/)
+changes=$(git -C "$repo" diff "${diff_args[@]}")
 map=src/Sts2Sim.Core/Map/MapPathPruning.cs
 models=src/Sts2Sim.Core/Models/ModelDb.cs
+hooks=$(awk -v map="a/$map" -v models="a/$models" \
+    '/^diff --git / { skip = ($3 == map || $3 == models) } !skip' "$speed")
+
 if [[ -z "$changes" ]]; then
-    git -C "$repo" apply "$patch"
-elif [[ "$changes" != "$(cat "$patch")" ]]; then
-    hooks=$(awk -v map="a/$map" -v models="a/$models" \
-        '/^diff --git / { skip = ($3 == map || $3 == models) } !skip' "$patch")
-    [[ "$changes" == "$hooks" ]] || dirty_checkout
-    git -C "$repo" apply --include="$map" --include="$models" "$patch"
+    git -C "$repo" apply "$speed" "$fixes"
+elif [[ "$changes" == "$hooks" ]]; then
+    git -C "$repo" apply --include="$map" --include="$models" "$speed"
+    git -C "$repo" apply "$fixes"
+elif [[ "$changes" == "$(cat "$speed")" ]]; then
+    git -C "$repo" apply "$fixes"
+else
+    # Construct the expected combined diff without touching the working tree or index.
+    tmp=$(mktemp -d)
+    trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
+    combined=$(
+        export GIT_INDEX_FILE="$tmp/index"
+        git -C "$repo" read-tree HEAD &&
+        git -C "$repo" apply --cached "$speed" "$fixes" &&
+        git -C "$repo" diff --cached "${diff_args[@]}"
+    )
+    [[ "$changes" == "$combined" ]] || dirty_checkout
 fi
 
 if ! command -v dotnet >/dev/null; then

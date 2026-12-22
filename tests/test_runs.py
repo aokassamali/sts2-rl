@@ -171,12 +171,15 @@ class RunSimTests(unittest.TestCase):
                     self.check_small_map(obs, v["room_type"])
                     seen.add("map")
                 before = floor(obs)
+                before_hp = round(100 * obs.player[0][0, 0].item())
                 move = rng.choice(obs.moves[2][0].nonzero().flatten().tolist())
                 obs, (r,) = sim.step([move])
                 if r.ended:
                     self.assertIsInstance(r, RunResult)
                     self.assertEqual((r.outcome, r.floor, r.decisions), (1, before, step), r)
                     self.assertEqual(r.floor, 17)
+                    # Burning Blood triggers on victory, before Act 2's full heal.
+                    self.assertEqual(r.hp, before_hp + 6)
                     self.assertEqual(seen, {"headbutt", "map", "treasure", "rest"})
                     return
                 self.assertEqual(r.floor, floor(obs))

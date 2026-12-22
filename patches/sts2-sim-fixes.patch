@@ -1,0 +1,206 @@
+diff --git a/src/Sts2Sim.Core/Models/Cards/Abundance.cs b/src/Sts2Sim.Core/Models/Cards/Abundance.cs
+index 4a27ff74b144f736610f4ebd7efdcd27cc4eec8d..064fad9a0e41cc87d1ed322339b4092ff1ca4e43 100644
+--- a/src/Sts2Sim.Core/Models/Cards/Abundance.cs
++++ b/src/Sts2Sim.Core/Models/Cards/Abundance.cs
+@@ -6,5 +6,5 @@ namespace Sts2Sim.Core.Models.Cards;
+ 
+ /// <summary>
+-/// Deviation #155: the simulator deterministically chooses candidate zero.
++/// Offer the upgraded powers with an optional skip (#155).
+ /// Candidate generation follows the native character pool and full-pool shuffle.
+ /// </summary>
+@@ -38,7 +38,7 @@ public sealed class Abundance : CardModel
+         }
+ 
+-        CardModel? chosen = _generatedCandidates.FirstOrDefault();
++        CardModel? chosen = (await CardSelectCmd.SelectCardsAsync(
++            CombatState!, Owner, _generatedCandidates, 0, 1, this, cancelable: true)).FirstOrDefault();
+         if (chosen is null) return;
+-        chosen.AssignOwner(Owner);
+         chosen.SetToFreeThisTurn();     // 原版 SetToFreeThisTurn：本回合内或打出一次之前免费（打出后恢复原价）
+         await CardPileCmd.Generate(CombatState!, chosen, PileType.Hand);
+diff --git a/src/Sts2Sim.Core/Models/Cards/Cascade.cs b/src/Sts2Sim.Core/Models/Cards/Cascade.cs
+index 3ef843b27fb18b377693d7caba4088e05c8c98ed..16be7598d55d09394b61f276de5a790cbd1e0137 100644
+--- a/src/Sts2Sim.Core/Models/Cards/Cascade.cs
++++ b/src/Sts2Sim.Core/Models/Cards/Cascade.cs
+@@ -11,5 +11,5 @@ public sealed class Cascade : CardModel, ICardChoiceBaseValueProvider
+     public override CardRarity Rarity => CardRarity.Rare;
+     public override TargetType TargetType => TargetType.Self;
+-    protected override int CanonicalEnergyCost => -1;
++    protected override int CanonicalEnergyCost => 0;
+     protected override bool IsXEnergyCost => true;
+ 
+diff --git a/src/Sts2Sim.Core/Models/Cards/Disintegration.cs b/src/Sts2Sim.Core/Models/Cards/Disintegration.cs
+index 4f6203dd962216f17801a10121dccbac307f3a58..7c2cd28b63f94645f9a50af4f7a901c46670f777 100644
+--- a/src/Sts2Sim.Core/Models/Cards/Disintegration.cs
++++ b/src/Sts2Sim.Core/Models/Cards/Disintegration.cs
+@@ -8,5 +8,5 @@ using Sts2Sim.Core.Models.Powers;
+ public sealed class Disintegration : CardModel, KnowledgeDemon.IChoosable
+ {
+-    public int PowerAmount { get; set; }
++    public int PowerAmount { get; set; } = 6;
+     public override CardType Type => CardType.Status;
+     public override CardRarity Rarity => CardRarity.Status;
+diff --git a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs b/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
+index 4e1302f4a506d941a0d046c6b8bf247b89b29fd9..c8c300644223aaaa94b2aa2e38f59c6103810524 100644
+--- a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
++++ b/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
+@@ -27,4 +27,6 @@ public sealed class SeekerStrike : CardModel, ICardDamageVariableProvider
+     public override bool IsColorless => true;
+ 
++    protected override IReadOnlyCollection<CardTag> CanonicalTags => [CardTag.Strike];
++
+     protected override int CanonicalEnergyCost => 1;
+ 
+diff --git a/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs b/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs
+index d8fc4acc02f0cfcde386b7f7e2c8f38c920f8f98..990fef15c979e11472d6d525edfb80be8846394b 100644
+--- a/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs
++++ b/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs
+@@ -19,7 +19,7 @@ public sealed class GigantificationPower : PowerModel
+     {
+         if (_claimedCommand is null &&
+-            command.Attacker == Owner &&
+-            command.DamageProps.IsPoweredAttack() &&
+-            command.ModelSource is CardModel { Type: CardType.Attack } card)
++            command.ModelSource is CardModel { Type: CardType.Attack } card &&
++            card.Owner.Creature == Owner &&
++            command.DamageProps.IsPoweredAttack())
+         {
+             _claimedCommand = command;
+@@ -37,7 +37,7 @@ public sealed class GigantificationPower : PowerModel
+         CardModel? cardSource,
+         CardPlay? cardPlay) =>
+-        dealer == Owner &&
++        cardSource is not null && cardSource.Owner.Creature == Owner &&
+         props.IsPoweredAttack() &&
+-        ReferenceEquals(cardSource, _claimedCard)
++        (_claimedCommand is null || ReferenceEquals(cardSource, _claimedCard))
+             ? 3m
+             : 1m;
+diff --git a/src/Sts2Sim.Core/Rooms/MerchantRoom.cs b/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
+index 040a9b73914e7ce595fe89ee0fe6bb587cef3238..3cadaf9fd51f8b7b06a7eaf27a343f914418ac62 100644
+--- a/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
++++ b/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
+@@ -222,6 +222,6 @@ public sealed class MerchantRoom : AbstractRoom
+             int price = ignoreCost ? 0 : entry.Price;
+ 
+-            await RelicCmd.Obtain(entry.Relic, player);
+             await PlayerCmd.LoseGold(price, player);
++            await RelicCmd.Obtain(entry.Relic, player);
+             entry.MarkPurchased();
+             RefillIfNeeded(entry, player, inventory);
+@@ -300,7 +300,7 @@ public sealed class MerchantRoom : AbstractRoom
+ 
+             int price = ignoreCost ? 0 : entry.Price;
++            await PlayerCmd.LoseGold(price, player);
+             await CardPileCmd.RemoveFromDeck(player, cardToRemove);
+             player.IncrementCardRemovalsUsed();
+-            await PlayerCmd.LoseGold(price, player);
+             entry.MarkPurchased();
+             await Hook.AfterItemPurchased(player.RunState, player, entry, price);
+diff --git a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs b/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
+index 2f8aa887da2aee1a7af8020537981d1219736c25..9d941d55830493eec9810b4ea5b4cbadf8e9087b 100644
+--- a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
+@@ -492,4 +492,5 @@ public sealed class CombatStateCloneTests
+         originalCombat.Hand.AddInternal(originalAbundance);
+ 
++        original.CardSelectionSource = new Models.LegacySelectionDecisionSource();
+         await originalAbundance.PlayAsync(target: null);
+ 
+@@ -586,4 +587,5 @@ public sealed class CombatStateCloneTests
+         originalCombat.Hand.AddInternal(originalAbundance);
+ 
++        original.CardSelectionSource = new Models.LegacySelectionDecisionSource();
+         await originalAbundance.PlayAsync(target: null);
+ 
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs b/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
+index a7d79bd910c9a02705f280cbff6e76f3ddd2c9b0..2a30aecb47c4ccef3f22c4b2d9430f6aba74f0f9 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
+@@ -39,4 +39,20 @@ public sealed class AbundanceTests : IDisposable
+     }
+ 
++    [Fact]
++    public async Task Play_AllowsSkippingAllThreePowers()
++    {
++        (Player player, CombatRoom room) = await CreateCombatAsync("abundance-skip");
++        var selection = new LegacySelectionDecisionSource(chooseZero: true);
++        room.Engine.State.CardSelectionSource = selection;
++        Abundance abundance = AddToHand<Abundance>(player);
++
++        await abundance.PlayAsync(target: null);
++
++        var request = Assert.Single(selection.Requests);
++        Assert.Equal((0, 1, true), (request.MinCount, request.MaxCount, request.Cancelable));
++        Assert.Equal(3, request.Candidates.Count);
++        Assert.All(request.Candidates, card => Assert.DoesNotContain(card, player.PlayerCombatState!.Hand.Cards));
++    }
++
+     [Theory]
+     [InlineData(false)]
+@@ -144,4 +160,5 @@ public sealed class AbundanceTests : IDisposable
+             (WanderingGrunt)ModelDb.Monster<WanderingGrunt>().MutableClone());
+         await room.Enter(runState);
++        room.Engine.State.CardSelectionSource = new LegacySelectionDecisionSource();
+         return (player, room);
+     }
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs b/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
+index ae47dd6abc2f8ea6aa53702d8455a2cf748f93e8..559a7e7872a0af4b0ec0f6a6faf6ad0dc80cef8b 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
+@@ -40,5 +40,5 @@ public sealed class IroncladPoolTests : IDisposable
+         (typeof(Bully), CardRarity.Uncommon, 0),
+         (typeof(BurningPact), CardRarity.Uncommon, 1),
+-        (typeof(Cascade), CardRarity.Rare, -1),
++        (typeof(Cascade), CardRarity.Rare, 0), // v0.111.1 CardEnergyCost.Canonical (still X)
+         (typeof(Cinder), CardRarity.Common, 2),
+         (typeof(Colossus), CardRarity.Uncommon, 1),
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs b/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
+index fc80ecd1eb5afa04effc908a352df59cad88a2a1..eb70b4ee1bab154696673865d200e54712a9bfb8 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
+@@ -309,5 +309,22 @@ public sealed class RarePotionBatch2Tests : IDisposable
+ 
+     [Fact]
+-    public async Task Gigantification_IgnoresOtherOwnerSkillSourceAndUnpoweredAttack()
++    public async Task Gigantification_AnAttackByOstySpendsTheCardOwnersCharge()
++    {
++        (Player owner, CombatRoom room) = await CreateCombatAsync("gigantification-osty");
++        Creature enemy = room.Engine.State.Enemies.Single();
++        CardModel attack = AddCard<Task11AttackCard>(owner, PileType.Hand);
++        await OstyCmd.Summon(owner, 5m, attack);
++        await UsePotion("GigantificationPotion", owner, owner.Creature);
++        PowerModel power = RequirePower(owner.Creature, "GigantificationPower");
++        int hpBefore = enemy.CurrentHp;
++
++        await DamageCmd.Attack(2m).FromOsty(owner.Osty!, attack, null).Targeting(enemy).Execute();
++
++        Assert.Equal(hpBefore - 6, enemy.CurrentHp);
++        Assert.DoesNotContain(power, owner.Creature.Powers);
++    }
++
++    [Fact]
++    public async Task Gigantification_PreviewsDamageButOnlyOwnedPoweredAttacksClaimTheCharge()
+     {
+         (RunState runState, Player owner) = CreateRun("gigantification-gates");
+@@ -326,14 +343,17 @@ public sealed class RarePotionBatch2Tests : IDisposable
+         int hpBefore = enemy.CurrentHp;
+ 
++        Assert.Equal(3m, power.ModifyDamageMultiplicative(enemy, 2m, ValueProp.Move, owner.Creature, ownerPowered, null));
+         await DamageCmd.Attack(2m).FromCard(allyAttack, null).Targeting(enemy).Execute();
++        // Native BeforeAttack checks the card type. The multiplier also applies to
++        // a powered move from a skill while unclaimed, without consuming the charge.
+         await DamageCmd.Attack(2m).FromCard(ownerSkill, null).Targeting(enemy).Execute();
+         await DamageCmd.Attack(2m).FromCard(ownerUnpowered, null).Unpowered().Targeting(enemy).Execute();
+ 
+-        Assert.Equal(hpBefore - 6, enemy.CurrentHp);
++        Assert.Equal(hpBefore - 10, enemy.CurrentHp);
+         Assert.Equal(1, power.Amount);
+ 
+         await DamageCmd.Attack(2m).FromCard(ownerPowered, null).Targeting(enemy).Execute();
+ 
+-        Assert.Equal(hpBefore - 12, enemy.CurrentHp);
++        Assert.Equal(hpBefore - 16, enemy.CurrentHp);
+         Assert.DoesNotContain(power, owner.Creature.Powers);
+     }

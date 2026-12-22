@@ -37,15 +37,16 @@ def read_reply(replies):
 
 
 @contextmanager
-def open_engine():
+def open_engine(engine_path=ENGINE):
     """Yield a send(command) function, then shut down the engine on exit."""
-    if not ENGINE.is_file():
-        raise FileNotFoundError(f"Missing {ENGINE}. Run the CLI setup/build first.")
+    engine_path = Path(engine_path).resolve()
+    if not engine_path.is_file():
+        raise FileNotFoundError(f"Missing {engine_path}. Run the CLI setup/build first.")
     dotnet = shutil.which("dotnet") or str(Path.home() / ".dotnet/dotnet")
 
     # Keep noisy .NET logs off the terminal, but show the last lines on failure.
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
-        [dotnet, str(ENGINE)], cwd=CLI, text=True,
+        [dotnet, str(engine_path)], cwd=CLI, text=True,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
     ) as engine:
         replies = queue.Queue()

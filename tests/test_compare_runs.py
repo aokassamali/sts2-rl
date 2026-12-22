@@ -1,0 +1,133 @@
+"""Recorder and comparison checks that do not need either engine."""
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
+from pathlib import Path
+import random
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import compare_runs as runs
+from sts2rl.client import open_engine
+
+
+def card(name, hand_index=-1):
+    return dict(id=name, hand_index=hand_index, upgraded=False, cost=1,
+                type="Attack", target_type="AnyEnemy", stats=dict(damage=6))
+
+
+class CompareRunsTests(unittest.TestCase):
+    def test_room_counts_exclude_the_child_and_include_the_boss(self):
+        boss = dict(row=3, col=2, type="Boss")
+        left = dict(row=2, col=0, type="Unknown", children=[boss])
+        right = dict(row=2, col=1, type="RestSite", children=[boss])
+        start = dict(row=1, col=1, type="Monster", children=[left, right])
+        graph = runs.Map(dict(rows=[[start], [left, right]], boss=boss),
+                         ["monster", "?", "rest_site", "boss"])
+        self.assertEqual(graph.rooms((0, 0), dict(relics=[])),
+                         {(1, 1): ("monster", ((0, 0), (0, 1), (0, 1), (1, 1)))})
+        self.assertEqual(graph.ahead[3, 2], ((0, 0),) * 4)
+
+    def test_duplicate_cards_and_targets(self):
+        enemies = [dict(id=name) for name in ("rat", "slime", "rat")]
+        move = runs.action("play_card", card_index=2, target_index=2)
+        self.assertEqual(runs.fight_action(dict(enemies=enemies), move, ["strike", "bash", "strike"]),
+                         ("play", "strike", 1, ("rat", 1)))
+
+    def test_multiselect_and_skip(self):
+        cards = [card("strike"), card("strike"), card("bash")]
+        state = dict(decision="card_select", cards=cards, min_select=1, max_select=3, hand=[])
+        move = runs.action("select_cards", indices="0,1")
+        first, second, third = runs.picks(state, move)
+        self.assertEqual(len(first[1]), 2)
+        self.assertIn(first[2], second[1])
+        self.assertNotIn(first[2], third[1])
+        self.assertEqual(third[2], runs.SKIP)
+        for i in range(25):
+            indices = runs.random_move(state, random.Random(i))["args"]["indices"].split(",")
+            if "1" in indices:
+                self.assertIn("0", indices[:indices.index("1")])
+
+    def test_hand_copies_remain_separate(self):
+        cards = [card("strike", 2), card("strike", 4)]
+        state = dict(cards=cards, min_select=1, max_select=1, hand=cards)
+        pick, = runs.picks(state, runs.action("select_cards", indices="1"))
+        self.assertEqual(len(pick[1]), 2)
+        self.assertEqual(pick[2][-1], 4)
+
+    def test_set_player_rejects_side_effects(self):
+        @contextmanager
+        def engine(_):
+            def send(cmd):
+                if cmd["cmd"] == "start_run":
+                    return dict(player=dict(hp=80, max_hp=80, gold=99))
+                self.assertEqual(cmd, dict(cmd="set_player", hp=99999, max_hp=99999))
+                return dict(player=dict(hp=99999, max_hp=99999, gold=0))
+            yield send
+
+        with patch.object(runs, "open_engine", engine):
+            run = runs.record(2)
+        self.assertIn("gold", run["error"])
+        self.assertIsNone(run["result"])
+
+    def test_resume_preserves_engine_errors(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(runs, "FOLDER", Path(folder)), \
+                patch.object(runs, "build_observer"), patch.object(runs, "record") as record, \
+                redirect_stdout(io.StringIO()):
+            record.side_effect = [dict(result=None, steps=[], seed="a", error="timeout"),
+                                  dict(result=dict(won=False), steps=[], seed="b")]
+            runs.record_runs(1)
+            runs.record_runs(1)
+            self.assertEqual(record.call_count, 2)
+            first, second = runs.recordings()
+            self.assertEqual((first.stem, second.stem), ("1001", "1002"))
+            self.assertEqual(json.loads(first.read_text())["error"], "timeout")
+            self.assertFalse(json.loads(second.read_text())["result"]["won"])
+
+    def test_custom_engine_path(self):
+        with self.assertRaisesRegex(FileNotFoundError, "missing-observer"):
+            with open_engine(Path("missing-observer.dll")):
+                self.fail("started a missing engine")
+
+    def test_engine_error_is_neither_a_loss_nor_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
+            path = Path(folder) / "0001.json"
+            runs.save(path, dict(result=None, error="timeout", seed="a", steps=[]))
+            runs.compare([path], path.parent)
+            self.assertIn("errors=1 finished=0 matched=0/0 choices=0", out.getvalue())
+
+    def test_only_affordable_legal_purchases(self):
+        player = dict(potions=[dict(id="ASHWATER")], potion_slots=1, relics=[], gold=100)
+        state = dict(player=player, card_removal_cost=None, cards=[],
+                     potions=[dict(is_stocked=True, index=0, cost=50)],
+                     relics=[dict(is_stocked=True, index=0, cost=110)])
+        self.assertEqual(runs.stock(state), [runs.action("leave_room")])
+
+    def test_choose_by_room_and_counts(self):
+        rooms = {(2, 2): ("?", ((1, 1),)), (2, 3): ("?", ((0, 1),))}
+        step = dict(state=dict(decision="map_select"), move=runs.action("select_map_node", row=2, col=3))
+        kind, offers, selected = runs.menu(step, None, rooms)
+        self.assertEqual(kind, "map")
+        self.assertEqual(selected, (("?", ((0, 1),)), 0))
+        self.assertNotEqual(offers[0], offers[1])
+
+    def test_pick_between_enchanted_and_plain_copies(self):
+        cards = [dict(card("defend"), enchantment="SOWN"), card("defend"), card("defend")]
+        state = dict(cards=cards, min_select=1, max_select=1)
+        pick, = runs.picks(state, runs.action("select_cards", indices="2"))
+        self.assertEqual(len(pick[1]), 2)
+        self.assertEqual(pick[2], pick[1][1])
+        self.assertNotEqual(pick[2], pick[1][0])
+
+    def test_map_disagreement_points_to_the_prompt(self):
+        boss = dict(row=2, col=0, type="Boss")
+        graph = dict(current_coord=dict(row=0, col=0), boss=boss,
+                     rows=[[dict(row=1, col=0, type="Monster", children=[boss])]])
+        state = dict(decision="map_select", player=dict(relics=[]),
+                     choices=[dict(row=1, col=0, type="Shop")])
+        run = dict(map=graph, steps=[dict(state=state, map=graph)])
+        with self.assertRaises(runs.MapMismatch) as error:
+            list(runs.decisions(run, ["monster", "shop", "boss"]))
+        self.assertEqual(error.exception.step, 0)
+        self.assertEqual(error.exception.args[0], "get_map rooms")

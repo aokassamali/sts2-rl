@@ -45,12 +45,15 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     }
 
     // RunDriver calls this before resolving rewards or entering the next act.
-    private sealed class BossDefeated : Exception { }
+    private sealed class BossDefeated(CombatRoom room) : Exception
+    {
+        public readonly CombatRoom Room = room;
+    }
 
     public void ValidateCompletedCombat(CombatState state)
     {
-        if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true })
-            throw new BossDefeated();
+        if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true } room)
+            throw new BossDefeated(room);
     }
 
     private async Task<int> Play()
@@ -61,7 +64,13 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             if (run.IsGameOver) return 2;
             throw new InvalidOperationException($"Run ended before the boss died: {result.Outcome}");
         }
-        catch (BossDefeated) { return 1; }
+        catch (BossDefeated boss)
+        {
+            // The validator runs before combat cleanup and victory effects
+            // (including Burning Blood). Stop after those, before boss rewards.
+            await boss.Room.ResolveOutcomeAsync(generateRewards: false);
+            return 1;
+        }
     }
 
     private Task<int> Ask(ChoiceKind kind, Action<Frame, int> write)
