@@ -4,6 +4,21 @@ using Sts2Sim.Core.Content;
 using Sts2Sim.Core.Models;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--replay", var path])
+{
+    ModelDb.Init(ContentRegistry.AllTypes);
+    try
+    {
+        Replay.Run(path).GetAwaiter().GetResult();
+        return 0;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 1;
+    }
+}
+
 Options options;
 try
 {
@@ -14,6 +29,7 @@ catch (ArgumentException ex)
     Console.Error.WriteLine(ex.Message);
     Console.Error.WriteLine("Usage: Sts2Bench [--encounter ID|ALL] [--seed N] [--threads 1|2] " +
         "[--seconds S] [--warmup-seconds S] [--fights N] [--random-loadout] [--check]");
+    Console.Error.WriteLine("       Sts2Bench --replay FILE");
     return 2;
 }
 
