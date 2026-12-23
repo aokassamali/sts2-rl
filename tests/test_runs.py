@@ -41,7 +41,7 @@ class RunSimTests(unittest.TestCase):
             obs = sim.reset().to("cpu")
             v = sim.run_vocab
             ntypes = len(v["room_type"]) - 1
-            shapes = dict(choice=(), boss=(), relic_ids=(24,), relic_counters=(24,),
+            shapes = dict(choice=(), act=(), boss=(), relic_ids=(24,), relic_counters=(24,),
                           potion_ids=(8,), potion_slots=(), room_types=(7,),
                           room_ahead=(7, ntypes, 2), event=(), option_kinds=(16,),
                           option_keys=(16,), option_relics=(16,), option_potions=(16,),
@@ -51,6 +51,7 @@ class RunSimTests(unittest.TestCase):
             self.assertEqual({k: tuple(t.shape) for k, t in obs.run.items()},
                              {k: (2, *shape) for k, shape in shapes.items()})
             self.assertEqual(obs.cards[0].shape, (2, 32))
+            self.assertEqual(obs.run["act"].tolist(), [1, 1])
             self.assertEqual(obs.moves[2].shape, (2, 193))
             self.assertEqual(obs.copies.sum(dim=2).tolist(), [[10, 0, 0]] * 2)
             self.assertEqual(obs.run["choice"].tolist(), [v["choice"]["event"]] * 2)
@@ -331,6 +332,7 @@ class RunSimTests(unittest.TestCase):
                 obs, (r,) = sim.step([move])
                 if r.ended:
                     self.assertIsInstance(r, RunResult)
+                    self.assertEqual((r.act, r.bosses_beaten), (1, 1))
                     self.assertEqual((r.outcome, r.floor, r.decisions), (1, before, step), r)
                     self.assertEqual(r.floor, 17)
                     # Burning Blood triggers on victory, before Act 2's full heal.

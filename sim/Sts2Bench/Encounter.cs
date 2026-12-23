@@ -36,6 +36,12 @@ sealed record Encounter(string Id, RoomType Type, RunState Template)
         }
     }
 
+    public static ActDefinition[] LaterActs() => [new Hive(), new Glory()];
+
+    public static IEnumerable<string> Names(ActDefinition act) =>
+        act.MonsterEncounterCandidates.Concat(act.EliteEncounterCandidates)
+            .Concat(act.BossEncounterCandidates).Select(e => e.IdEntry).Order(StringComparer.Ordinal);
+
     public CombatRoom CreateRoom(RunState run, ICardSelectionDecisionSource choices)
     {
         SetInjectedEncounterForTransplant(run, Type, Id);

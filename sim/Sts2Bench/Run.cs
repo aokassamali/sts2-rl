@@ -26,12 +26,20 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private readonly RoomCounts rooms = new();
     private readonly Pending<Choice> pending = new();
     private readonly Task<int> driver;
-    private readonly int boss;
+    private readonly int acts;
+    private readonly IReadOnlyDictionary<string, int> encounters;
+    private readonly RunCoverage? coverage;
+    private (int Act, int Id) boss;
+    private int bossesBeaten;
+    private int Act => run.CurrentActIndex + 1;
     private int decisions;
     private (EventModel Event, int Key)? lastOption;
 
-    public Run(string seed, int hp, Encounter[] encounters)
+    public Run(string seed, int hp, int acts, IReadOnlyDictionary<string, int> encounters, RunCoverage? coverage)
     {
+        this.acts = acts;
+        this.encounters = encounters;
+        this.coverage = coverage;
         run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: 0);
         player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
         run.AddPlayer(player);
@@ -42,8 +50,6 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         }
         driver = Play();
         pending.Wait(driver);
-        boss = Array.FindIndex(encounters, e => e.Id == run.CurrentActBossEncounter!.IdEntry) + 1;
-        if (boss == 0) throw new InvalidOperationException("Unknown Act 1 boss");
     }
 
     // RunDriver calls this before resolving rewards or entering the next act.
@@ -54,15 +60,24 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public void ValidateCompletedCombat(CombatState state)
     {
+        if (run.CurrentRoom is CombatRoom { Encounter: { } encounter } combat)
+            coverage?.Visit(Act, combat.RoomType.ToString(), encounter.IdEntry);
         if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true } room)
-            throw new BossDefeated(room);
+        {
+            // Credit the killing move even if the next screen is still a boss reward.
+            bossesBeaten = Act;
+            if (Act == acts) throw new BossDefeated(room);
+        }
     }
 
     private async Task<int> Play()
     {
         try
         {
-            var result = await new RunDriver(run, this).RunAsync(int.MaxValue);
+            var runner = new RunDriver(run, this);
+            if (coverage != null)
+                runner.OnRoomResolved += (point, type) => coverage.Visit(Act, point.PointType.ToString(), type.ToString());
+            var result = await runner.RunAsync(int.MaxValue);
             if (run.IsGameOver) return 2;
             throw new InvalidOperationException($"Run ended before the boss died: {result.Outcome}");
         }
@@ -91,11 +106,12 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             pending.Wait(driver);
         }
         if (driver.IsCompleted) return driver.Result;
+        if (acts > 1 && player.Creature.CombatState is { RoundNumber: > 150 }) return 3;
         return decisions >= cap ? 3 : 0;
     }
 
     public void Result(Frame frame, int row, int outcome) =>
-        frame.Result(row, outcome, player.Creature, run.TotalFloor, decisions);
+        frame.Result(row, outcome, player.Creature, run.TotalFloor, decisions, Act, bossesBeaten);
 
     public void Observe(Frame frame, int row)
     {
@@ -105,7 +121,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             return;
         }
         var arrays = frame.Run!;
-        arrays.Write(row, choice.Kind, player, boss, (run.CurrentRoom as EventRoom)?.Event);
+        if (boss.Act != Act) boss = (Act, encounters[run.CurrentActBossEncounter!.IdEntry]);
+        arrays.Write(row, choice.Kind, player, Act, boss.Id, (run.CurrentRoom as EventRoom)?.Event);
         int col = 0;
         foreach (var point in MapTravel.GetTravelablePointsFrom(run, run.CurrentMapPoint!))
             arrays.Room(row, col++, point, rooms.After(point));
@@ -345,8 +362,11 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         return Choose(menu);
     }
 
-    public Task<CustomEventDecision> ChooseCustomEventActionAsync(EventModel model) =>
-        Task.FromResult(CustomEventDecisionPolicy.ChooseDefault(model));
+    public Task<CustomEventDecision> ChooseCustomEventActionAsync(EventModel model)
+    {
+        coverage?.Visit(Act, model.GetType().Name);
+        return Task.FromResult(CustomEventDecisionPolicy.ChooseDefault(model));
+    }
 
     // Neow shows the relic's pickup text. The simulator only publishes its ID on the option.
     private EventAmounts NeowOffer(string id, Action<CardModel> show)
@@ -374,6 +394,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     public async Task<EventOption> ChooseEventOptionAsync(IReadOnlyList<EventOption> options)
     {
         var model = ((EventRoom)run.CurrentRoom!).Event;
+        coverage?.Visit(Act, model is AncientEventModel ? "Ancient" : "Event", model.GetType().Name);
         var visible = model.GetVisibleState();
         var menu = new Menu<EventOption>(ChoiceKind.Event);
         for (int i = 0; i < options.Count; i++)

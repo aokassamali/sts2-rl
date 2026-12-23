@@ -25,17 +25,20 @@ static class FightServer
     {
         using var output = Console.OpenStandardOutput();
         Console.SetOut(Console.Error);
-        int slots = 64, threads = 1, cards = 0, cap = 0;
+        int slots = 64, threads = 1, cards = 0, cap = 0, acts = 1;
         bool random = false, runs = false;
+        RunCoverage? coverage = null;
         for (int i = 0; i < args.Length; i++)
         {
             string flag = args[i];
+            if (flag == "--coverage") { coverage = new RunCoverage(args[++i]); continue; }
             if (flag == "--runs") { runs = true; continue; }
             if (flag == "--random-loadout") { random = true; continue; }
             if (++i == args.Length || !int.TryParse(args[i], out int n) || n <= 0)
                 throw new ArgumentException($"Expected a positive integer for {flag}");
             switch (flag)
             {
+                case "--acts": acts = n; break;
                 case "--slots": slots = n; break;
                 case "--threads": threads = n; break;
                 case "--max-cards": cards = n; break;
@@ -44,15 +47,22 @@ static class FightServer
             }
         }
 
-        if (cards == 0) cards = runs ? 32 : 10;
-        if (cap == 0) cap = runs ? int.MaxValue : 1000;
+        if (acts > 3 || (!runs && acts != 1))
+            throw new ArgumentException("--acts requires --runs and a value from 1 to 3");
+        bool full = acts > 1;
+        if (cards == 0) cards = full ? 160 : runs ? 32 : 10;
+        if (cap == 0) cap = full ? 3000 : runs ? int.MaxValue : 1000;
         ModelDb.Init(ContentRegistry.AllTypes);
         var encounters = Encounter.Find("ALL", withPlayer: false).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
+        var names = encounters.Select(e => e.Id).ToList();
+        // Keep the 42 Act 1 rows, then append one sorted block per act.
+        if (full) names.AddRange(Encounter.LaterActs().SelectMany(Encounter.Names));
+        var ids = names.Select((name, i) => (name, i)).ToDictionary(e => e.name, e => e.i + 1);
         var layout = new Layout();
-        var frame = new Frame(layout, slots, cards, runs);
+        var frame = new Frame(layout, slots, new FrameSizes(cards, full), runs);
         var header = new Dictionary<string, object>
         {
-            ["catalog"] = Catalog.Describe(), ["encounters"] = encounters.Select(e => e.Id),
+            ["catalog"] = Catalog.Describe(), ["encounters"] = names,
             ["ironclad"] = ModelDb.Character<Ironclad>().CardPool.AllCards
                 .Where(c => !c.IsMultiplayerOnly).Select(c => c.Id.ToString()),
             ["arrays"] = layout.Describe(), ["seed_bytes"] = SeedBytes, ["max_deck"] = MaxDeck,
@@ -96,6 +106,7 @@ static class FightServer
             command = -1;
             if (threads > 1) barrier.SignalAndWait();
             foreach (var worker in workers) worker.Join();
+            coverage?.Save(acts);
         }
         return 0;
 
@@ -139,7 +150,7 @@ static class FightServer
                 int length = BinaryPrimitives.ReadInt32LittleEndian(data[12..]);
                 string seed = Encoding.UTF8.GetString(data.Slice(16, length));
                 var deck = MemoryMarshal.Cast<byte, int>(data[(16 + SeedBytes)..]);
-                IGame next = runs ? new Run(seed, hp, encounters)
+                IGame next = runs ? new Run(seed, hp, acts, ids, coverage)
                     : new Battle(encounters[index], seed, hp, random,
                         deck[0] == -1 ? null : deck.Slice(1, deck[0]).ToArray());
                 games[row] = next;

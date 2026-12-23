@@ -1,4 +1,4 @@
-"""Batched Ironclad fights and Act 1 runs against the local Sts2Bench server."""
+"""Batched Ironclad fights and runs against the local Sts2Bench server."""
 from dataclasses import dataclass, field
 from itertools import count
 import json
@@ -64,11 +64,14 @@ def _observation(data):
 
     player = (torch.tensor(stats, dtype=torch.float32, device="cpu"), tensor("player_power_ids"),
               tensor("player_power_amounts"))
+    run = {}
+    if "choice" in data.dtype.names:
+        run = {k: tensor(k) for k in RUN}
+        run["act"] = tensor("act") if "act" in data.dtype.names else torch.ones_like(run["choice"])
     return Observation(tuple(map(tensor, CARDS)), {k: tensor(k) for k in ENEMIES}, player,
                        tuple(map(tensor, MOVES)), tensor("choosing"), tensor("source"),
                        tensor("zone"), tensor("picked"), tensor("picks"),
-                       tuple(map(tensor, PILES)), tensor("copies"),
-                       {k: tensor(k) for k in RUN} if "choice" in data.dtype.names else {})
+                       tuple(map(tensor, PILES)), tensor("copies"), run)
 
 
 class Result(NamedTuple):
@@ -90,7 +93,7 @@ class Result(NamedTuple):
 
 
 class RunResult(NamedTuple):
-    """Same outcomes as Result, with floors counted from 1 at Neow."""
+    """Floors count from 1 at Neow. Bosses count from the winning move, before rewards."""
 
     number: int
     seed: str
@@ -100,6 +103,8 @@ class RunResult(NamedTuple):
     floor: int
     decisions: int
     error: str | None
+    act: int = 1
+    bosses_beaten: int = 0
 
     @property
     def ended(self):
@@ -108,22 +113,26 @@ class RunResult(NamedTuple):
 
 class _Sim:
     def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False,
-                 max_decisions=None):
+                 max_decisions=None, acts=1, coverage=None):
         self.slots = slots
         self._rows = np.arange(slots)
         self._items = enumerate(items)
         self._runs = runs
-        self._result = RunResult if runs else Result
         self._next = [None] * slots
         self._empty = list(range(slots))
         allowed = sorted(os.sched_getaffinity(0))
         if not 1 <= threads <= len(allowed):
             raise ValueError(f"threads must be between 1 and {len(allowed)}")
         dotnet = shutil.which("dotnet") or str(Path.home() / ".dotnet/dotnet")
-        args = [dotnet, str(BENCH), "--serve", "--slots", str(slots), "--threads", str(threads),
-                "--max-cards", str(max_cards)]
+        args = [dotnet, str(BENCH), "--serve", "--slots", str(slots), "--threads", str(threads)]
+        if max_cards is not None:
+            args.extend(["--max-cards", str(max_cards)])
         if runs:
             args.append("--runs")
+            if acts != 1:
+                args.extend(["--acts", str(acts)])
+            if coverage is not None:
+                args.extend(["--coverage", str(coverage)])
         if max_decisions is not None:
             args.extend(["--max-decisions", str(max_decisions)])
         if random_loadout:
@@ -251,7 +260,11 @@ class _Sim:
                 message = data["error"][i].tobytes().rstrip(b"\0").decode(errors="replace")
                 where = "" if self._runs else f" encounter={game[1]}"
                 error = f"slot={i}{where} seed={game[-1]} {message}"
-            result = self._result(*game, *values, error)
+            if self._runs:
+                act, bosses = values[5:] or (1, int(values[0] == 1))
+                result = RunResult(*game, *values[:5], error, act, bosses)
+            else:
+                result = Result(*game, *values, error)
             results.append(result)
             if result.ended:
                 self._current[i] = self._next[i]
@@ -300,10 +313,14 @@ class FightSim(_Sim):
 
 
 class RunSim(_Sim):
-    """Play an iterable of seeds or (seed, HP) pairs. Zero HP uses the normal start."""
+    """Play seeds or (seed, HP) pairs through the requested act. Zero HP uses the normal start."""
 
-    def __init__(self, seeds, slots=64, threads=1, max_cards=32, max_decisions=None):
-        super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions)
+    def __init__(self, seeds, slots=64, threads=1, max_cards=None, max_decisions=None, acts=1,
+                 coverage=None):
+        if acts not in (1, 2, 3):
+            raise ValueError("acts must be 1, 2 or 3")
+        super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions,
+                         acts=acts, coverage=coverage)
 
     @property
     def current_seeds(self):

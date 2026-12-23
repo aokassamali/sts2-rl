@@ -1,4 +1,5 @@
 using System.Text;
+using Sts2Sim.Core.Entities.Cards;
 using Sts2Sim.Core.Entities.Creatures;
 using Sts2Sim.Core.Entities.Players;
 using Sts2Sim.Core.Models;
@@ -67,6 +68,8 @@ sealed class CardArrays(Layout layout, int n, int cards, string prefix)
         numbers[row, col, 0] = card.Cost;
         numbers[row, col, 1] = card.Upgraded ? 1 : 0;
         numbers[row, col, 2] = playable ? 1 : 0;
+        if (face.Effects.Length > effectIds.GetLength(2))
+            throw new InvalidOperationException($"More than {effectIds.GetLength(2)} card effects");
         for (int i = 0; i < face.Effects.Length; i++)
             (effectIds[row, col, i], amounts[row, col, i]) = face.Effects[i];
     }
@@ -74,40 +77,54 @@ sealed class CardArrays(Layout layout, int n, int cards, string prefix)
 
 enum CardZone { Hand = 1, Offer, ShopRemoval }
 
-sealed class Frame(Layout layout, int n, int cards, bool runs = false)
+readonly record struct FrameSizes(int Cards, bool Full)
 {
-    public const int Enemies = 6, Intents = 4, Powers = 12, PileCards = 40;
+    public int PileCards => Full ? 192 : 40;
+    public int Enemies => Full ? 8 : 6;
+    public int Powers => Full ? 24 : 12;
+    public int Relics => Full ? 48 : 24;
+    public int Potions => Full ? 12 : 8;
 
-    private readonly CardArrays hand = new(layout, n, cards, "");
-    private readonly CardArrays piles = new(layout, n, PileCards, "pile_");
-    private readonly float[,,] copies = layout.Add("copies", new float[n, 3, PileCards]);
-    private readonly long[,] enemyIds = layout.Add("enemy_ids", new long[n, Enemies]);
-    private readonly float[,,] enemyStats = layout.Add("enemy_stats", new float[n, Enemies, 3]);
-    private readonly long[,,] intentIds = layout.Add("intent_ids", new long[n, Enemies, Intents]);
-    private readonly float[,,] damage = layout.Add("intent_damage", new float[n, Enemies, Intents]);
-    private readonly float[,,] hits = layout.Add("intent_hits", new float[n, Enemies, Intents]);
-    private readonly long[,,] powerIds = layout.Add("power_ids", new long[n, Enemies, Powers]);
-    private readonly float[,,] powerAmounts = layout.Add("power_amounts", new float[n, Enemies, Powers]);
+    // A fight can target every enemy with every hand card and potion. Menus have no targets.
+    public int Moves => 1 + (Full
+        ? Math.Max((CardPile.MaxCardsInHand + Potions) * Enemies, Cards + RunArrays.Options)
+        : Cards * Enemies);
+}
+
+sealed class Frame(Layout layout, int n, FrameSizes size, bool runs)
+{
+    private const int Intents = 4;
+
+    private readonly CardArrays hand = new(layout, n, size.Cards, "");
+    private readonly CardArrays piles = new(layout, n, size.PileCards, "pile_");
+    private readonly float[,,] copies = layout.Add("copies", new float[n, 3, size.PileCards]);
+    private readonly long[,] enemyIds = layout.Add("enemy_ids", new long[n, size.Enemies]);
+    private readonly float[,,] enemyStats = layout.Add("enemy_stats", new float[n, size.Enemies, 3]);
+    private readonly long[,,] intentIds = layout.Add("intent_ids", new long[n, size.Enemies, Intents]);
+    private readonly float[,,] damage = layout.Add("intent_damage", new float[n, size.Enemies, Intents]);
+    private readonly float[,,] hits = layout.Add("intent_hits", new float[n, size.Enemies, Intents]);
+    private readonly long[,,] powerIds = layout.Add("power_ids", new long[n, size.Enemies, size.Powers]);
+    private readonly float[,,] powerAmounts = layout.Add("power_amounts", new float[n, size.Enemies, size.Powers]);
     private readonly int[,] playerStats = layout.Add("player", new int[n, 10]);
-    private readonly long[,,] heroIds = layout.Add("player_power_ids", new long[n, 1, Powers]);
-    private readonly float[,,] heroAmounts = layout.Add("player_power_amounts", new float[n, 1, Powers]);
-    private readonly long[,] cardPos = layout.Add("card_pos", new long[n, 1 + cards * Enemies]);
-    private readonly long[,] targetPos = layout.Add("target_pos", new long[n, 1 + cards * Enemies]);
-    public readonly bool[,] MoveMask = layout.Add("move_mask", new bool[n, 1 + cards * Enemies]);
+    private readonly long[,,] heroIds = layout.Add("player_power_ids", new long[n, 1, size.Powers]);
+    private readonly float[,,] heroAmounts = layout.Add("player_power_amounts", new float[n, 1, size.Powers]);
+    private readonly long[,] cardPos = layout.Add("card_pos", new long[n, size.Moves]);
+    private readonly long[,] targetPos = layout.Add("target_pos", new long[n, size.Moves]);
+    public readonly bool[,] MoveMask = layout.Add("move_mask", new bool[n, size.Moves]);
     public readonly bool[] Choosing = layout.Add("choosing", new bool[n]);
     public readonly int[,] Picks = layout.Add("picks", new int[n, 2]);
     public readonly long[] Source = layout.Add("source", new long[n]);
-    private readonly long[,] zone = layout.Add("zone", new long[n, cards]);
-    private readonly bool[,] picked = layout.Add("picked", new bool[n, cards]);
-    private readonly int[,] result = layout.Add("result", new int[n, 5]);
+    private readonly long[,] zone = layout.Add("zone", new long[n, size.Cards]);
+    private readonly bool[,] picked = layout.Add("picked", new bool[n, size.Cards]);
+    private readonly int[,] result = layout.Add("result", new int[n, size.Full ? 7 : 5]);
     private readonly byte[,] error = layout.Add("error", new byte[n, 1024]);
 
-    public readonly RunArrays? Run = runs ? new RunArrays(layout, n, cards) : null;
+    public readonly RunArrays? Run = runs ? new RunArrays(layout, n, size) : null;
 
     public void Card(int row, int col, CardModel card, Catalog.Preview preview, CardZone location,
         bool playable, bool selected)
     {
-        if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
+        if (col >= size.Cards) throw new InvalidOperationException($"More than {size.Cards} cards");
         hand.Write(row, col, preview.Read(card), playable);
         if (Run != null) Run.CardEnchants[row, col] = Catalog.Runs.Enchant(card);
         zone[row, col] = (long)location;
@@ -116,16 +133,16 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 
     public void PileCard(int row, int col, Catalog.Face card, int[] counts)
     {
-        if (col >= PileCards) throw new InvalidOperationException($"More than {PileCards} different pile cards");
+        if (col >= size.PileCards) throw new InvalidOperationException($"More than {size.PileCards} different pile cards");
         piles.Write(row, col, card);
         for (int i = 0; i < counts.Length; i++) copies[row, i, col] = counts[i];
     }
 
     public void Move(int row, int index, int position, int enemy = -1)
     {
-        if (index >= MoveMask.GetLength(1)) throw new InvalidOperationException("Too many moves");
+        if (index >= MoveMask.GetLength(1)) throw new InvalidOperationException($"More than {size.Moves} moves");
         cardPos[row, index] = position;
-        targetPos[row, index] = enemy < 0 ? 0 : cards + 1 + enemy;
+        targetPos[row, index] = enemy < 0 ? 0 : size.Cards + 1 + enemy;
         MoveMask[row, index] = true;
     }
 
@@ -148,7 +165,7 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 
     public void Enemy(int row, int col, Creature enemy, Creature hero)
     {
-        if (col >= Enemies) throw new InvalidOperationException($"More than {Enemies} enemies");
+        if (col >= size.Enemies) throw new InvalidOperationException($"More than {size.Enemies} enemies");
         enemyIds[row, col] = Catalog.Enemy[enemy.Monster!.Id];
         enemyStats[row, col, 0] = enemy.CurrentHp;
         enemyStats[row, col, 1] = enemy.MaxHp;
@@ -168,7 +185,7 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
     private static void WritePowers(int row, int col, Creature creature, long[,,] ids, float[,,] amounts)
     {
         var powers = creature.Powers;
-        if (powers.Count > Powers) throw new InvalidOperationException($"More than {Powers} powers");
+        if (powers.Count > ids.GetLength(2)) throw new InvalidOperationException($"More than {ids.GetLength(2)} powers");
         for (int i = 0; i < powers.Count; i++)
         {
             ids[row, col, i] = Catalog.Power[powers[i].Id];
@@ -176,18 +193,24 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
         }
     }
 
-    public void Result(int row, int outcome, Creature hero, int turns, int decisions)
+    public void Result(int row, int outcome, Creature hero, int turns, int decisions, int act = 1, int bosses = 0)
     {
         result[row, 0] = outcome;
         result[row, 1] = hero.CurrentHp;
         result[row, 2] = hero.MaxHp;
         result[row, 3] = turns;
         result[row, 4] = decisions;
+        if (size.Full)
+        {
+            result[row, 5] = act;
+            result[row, 6] = bosses;
+        }
     }
 
     public void Error(int row, Exception ex)
     {
         result[row, 0] = 4;
+        if (size.Full && result[row, 5] == 0) result[row, 5] = 1;
         var message = Encoding.UTF8.GetBytes($"{ex.GetType().Name}: {ex.Message}");
         int width = error.GetLength(1);
         Buffer.BlockCopy(message, 0, error, row * width, Math.Min(message.Length, width));
