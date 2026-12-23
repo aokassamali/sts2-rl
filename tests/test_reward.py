@@ -1,7 +1,7 @@
 """Reward tests. No game installation needed."""
 import unittest
 
-from sts2rl.reward import fight_reward
+from sts2rl.reward import fight_reward, run_reward
 
 
 class FightRewardTests(unittest.TestCase):
@@ -18,6 +18,26 @@ class FightRewardTests(unittest.TestCase):
         high = fight_reward(True, 70, 80) - fight_reward(True, 60, 80)
         low = fight_reward(True, 15, 80) - fight_reward(True, 5, 80)
         self.assertGreater(low, high)
+
+
+class RunRewardTests(unittest.TestCase):
+    def test_one_choice(self):
+        self.assertAlmostEqual(run_reward(1, 0), 0.02)
+        self.assertEqual(run_reward(0, 1), 1)
+        self.assertEqual(run_reward(0, 0), 0)
+
+    def test_a_whole_run_adds_up(self):
+        # Neow is floor 1 and the boss is floor 17.
+        dies_on_seven = sum(run_reward(1, 0) for _ in range(6))
+        dies_to_boss = sum(run_reward(1, 0) for _ in range(16))
+        wins = dies_to_boss + run_reward(0, 1)
+        self.assertAlmostEqual(dies_on_seven, 0.12)
+        self.assertAlmostEqual(dies_to_boss, 0.32)
+        self.assertAlmostEqual(wins, 1.32)
+
+    def test_an_unknown_boss_is_an_error(self):
+        with self.assertRaises(KeyError):
+            run_reward(0, 2)
 
 
 if __name__ == "__main__":
