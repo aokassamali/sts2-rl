@@ -1,3 +1,6 @@
+// Adapted from https://github.com/hmty-CHEN/AlphaDefect-Public/tree/e7b9e721301563f6058285f637e0052b7708c17e/game-v0.111.0/engine/Sts2Headless
+// Copyright (c) 2026 Qiyue Chen, MIT. See LICENSE-AlphaDefect.
+
 // Use the installed CLI's command handler unchanged. PlayerSummary omits relic
 // badges, empty potion slots and a few other visible fields needed for replay.
 using System.Reflection;
@@ -15,6 +18,11 @@ using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Models.Monsters;
+using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Nodes.Audio;
+using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Random;
@@ -45,7 +53,9 @@ static void Serve()
     string? missing = null;
     AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
     {
-        if (e.Exception is MissingMethodException) missing = e.Exception.Message;
+        if (e.Exception is MissingMemberException or NullReferenceException or TypeLoadException ||
+            e.Exception is NotSupportedException && e.Exception.Message.StartsWith("Headless"))
+            missing ??= e.Exception.ToString();
     };
     new Harmony("sts2rl.compare_runs").PatchAll(typeof(SeededActs).Assembly);
     var cli = new RunSimulator();
@@ -57,7 +67,12 @@ static void Serve()
         try
         {
             var command = JsonSerializer.Deserialize<JsonElement>(line);
-            var reply = (Dictionary<string, object?>)handle.Invoke(null, [cli, command])!;
+            var reply = command.GetProperty("cmd").GetString() switch
+            {
+                "treasure" => OpenChest.Choose(cli, command.GetProperty("index").GetInt32()),
+                "alternative" => RewardOptions.Choose(cli, command.GetProperty("key").GetString()!),
+                _ => (Dictionary<string, object?>)handle.Invoke(null, [cli, command])!
+            };
             // Resolve pending rewards (e.g. Dream Catcher) before leaving.
             if (reply.GetValueOrDefault("decision") as string == "map_select")
             {
@@ -66,14 +81,25 @@ static void Serve()
                     reply = (Dictionary<string, object?>)AccessTools.Method(typeof(RunSimulator),
                         "DetectDecisionPoint").Invoke(cli, null)!;
             }
+            // EnterAct opens the map in Acts 2 and 3. The only legal
+            // destination is the Ancient. The CLI also lists its children.
+            if (reply.GetValueOrDefault("decision") as string == "map_select" &&
+                RunManager.Instance.DebugOnlyGetState() is { CurrentMapCoord: null, CurrentActIndex: > 0 } run)
+            {
+                var start = run.Map.StartingMapPoint.coord;
+                var args = new Dictionary<string, object?> { ["col"] = (int)start.col, ["row"] = (int)start.row };
+                reply = (Dictionary<string, object?>)AccessTools.Method(typeof(RunSimulator), "DoMapSelect")
+                    .Invoke(cli, [run.Players[0], args])!;
+            }
             if (reply.ContainsKey("player") && !Equals(reply["type"], "error"))
                 Observe(cli, reply);
-            if (Equals(reply["type"], "error") && missing != null) reply["missing_method"] = missing;
+            if (missing != null) throw new InvalidOperationException(missing);
             Console.WriteLine(JsonSerializer.Serialize(reply));
         }
         catch (Exception ex)
         {
             Console.WriteLine(JsonSerializer.Serialize(new { type = "error", message = ex.ToString() }));
+            return;
         }
     }
 }
@@ -87,6 +113,13 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
     reply["room"] = run.CurrentMapPointHistoryEntry?.Rooms.FirstOrDefault()?.RoomType.ToString();
     var hero = (Dictionary<string, object?>)reply["player"]!;
     var decision = reply.GetValueOrDefault("decision") as string;
+    if (reply.GetValueOrDefault("context") is Dictionary<string, object?> context)
+    {
+        context["floor"] = run.TotalFloor; // RunContext uses ActFloor, which resets after each boss.
+        bool won = decision == "game_over" ? Equals(reply["victory"], true)
+            : run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss } && !CombatManager.Instance.IsInProgress;
+        context["bosses_beaten"] = run.CurrentActIndex + (won ? 1 : 0);
+    }
     hero["relics"] = p.Relics.Select(r => new
     {
         id = r.Id.Entry, counter = r.IsUsedUp ? -1 : r.ShowCounter ? r.DisplayAmount : 0
@@ -122,6 +155,8 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
     {
         var selector = Field("_cardSelector")!;
         var cards = (List<CardModel>)selector.GetType().GetProperty("PendingOptions")!.GetValue(selector)!;
+        reply["cancelable"] = Selection.CanCancel;
+        reply["min_select"] = Math.Min(Selection.Minimum, cards.Count);
         var inDeck = p.Deck.Cards.ToList();
         var inHand = p.PlayerCombatState?.Hand.Cards.ToList();
         foreach (var (item, card) in Items(reply, "cards").Zip(cards))
@@ -139,6 +174,8 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
             foreach (var (item, opt) in Items(reply, "options").Zip(ev!.CurrentOptions))
             {
                 item["relic"] = opt.Relic?.Id.Entry;
+                if (ev is AncientEventModel && opt.Relic != null)
+                    item["relic_class"] = opt.Relic.GetType().Name;
                 if (ev is SlipperyBridge && opt.TextKey!.EndsWith(".OVERCOME", StringComparison.Ordinal))
                 {
                     // RandomCard.BaseValue is zero, even when the button names another card.
@@ -146,6 +183,9 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
                         .GetValue(ev)!;
                     item["deck_index"] = p.Deck.Cards.ToList().IndexOf(card);
                 }
+                if (ev is WelcomeToWongos && opt.TextKey!.EndsWith(".FEATURED_ITEM", StringComparison.Ordinal))
+                    item["relic"] = ((RelicModel)AccessTools.Property(typeof(WelcomeToWongos), "FeaturedItem")
+                        .GetValue(ev)!).Id.Entry;
                 if (ev is TheFutureOfPotions)
                 {
                     // The trade is in this button's localization arguments, not the event's DynamicVars.
@@ -171,6 +211,8 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
                     "player_powers", "draw_pile_count", "discard_pile_count" })
                     reply[key] = view[key];
             }
+            foreach (var (item, card) in Items(reply, "hand").Zip(p.PlayerCombatState!.Hand.Cards))
+                item["enchantment_id"] = card.Enchantment?.Id.Entry;
             reply["exhaust_pile_count"] = p.PlayerCombatState!.ExhaustPile.Cards.Count;
             reply["hittable"] = combat.Enemies.Where(e => e.IsAlive).Select(e => combat.HittableEnemies.Contains(e));
         }
@@ -190,8 +232,9 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
     {
         var selector = Field("_cardSelector")!;
         var pending = selector.GetType().GetProperty("PendingRewardCards")!.GetValue(selector);
-        var cards = pending is List<CardCreationResult> reward ? reward.Select(c => c.Card)
-            : ((CardReward)Field("_pendingCardReward")!).Cards;
+        var combat = Field("_pendingCardReward") as CardReward;
+        var cards = pending is List<CardCreationResult> reward ? reward.Select(c => c.Card) : combat!.Cards;
+        RewardOptions.Show(reply, pending == null ? combat : null);
         foreach (var (item, card) in Items(reply, "cards").Zip(cards)) Card(item, card);
     }
     if (decision == "bundle_select")
@@ -228,27 +271,34 @@ static class SeededActs
     }
 }
 
-// TestMode skips the game's price roll,
-// which also shifts the Shops RNG for all later shops. Run the production
-// branch of CalcCost, leaving the rest of TestMode alone.
-[HarmonyPatch(typeof(MerchantPotionEntry), "CalcCost")]
-static class PotionPrices
+// Replace just the TestMode read in each method. Never toggle the global
+// flag across a callback, including the reward generation hooks.
+[HarmonyPatch]
+static class NormalContent
 {
-    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    static IEnumerable<MethodBase> TargetMethods()
     {
-        var check = AccessTools.PropertyGetter(typeof(TestMode), nameof(TestMode.IsOff));
+        yield return AccessTools.Method(typeof(MerchantPotionEntry), "CalcCost");
+        yield return AccessTools.Method(typeof(MerchantRoom), "Exit");
+        yield return AccessTools.Method(typeof(Cauldron), "GenerateRewards");
+        yield return AccessTools.Method(typeof(CallingBell), "GenerateRewards");
+    }
+
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
+    {
         int found = 0;
         foreach (var instruction in instructions)
         {
-            if (instruction.Calls(check))
+            if (instruction.operand is MethodInfo m && m.DeclaringType == typeof(TestMode)
+                && m.Name is "get_IsOff" or "get_IsOn")
             {
-                instruction.opcode = OpCodes.Ldc_I4_1;
+                instruction.opcode = m.Name == "get_IsOff" ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0;
                 instruction.operand = null;
                 found++;
             }
             yield return instruction;
         }
-        if (found != 1) throw new InvalidOperationException("Unexpected potion price check");
+        if (found != 1) throw new InvalidOperationException($"Unexpected TestMode checks in {original}");
     }
 }
 
@@ -263,12 +313,30 @@ static class CombatRewards
         return instructions.MethodReplacer(generate, AccessTools.Method(typeof(CombatRewards), nameof(Generate)));
     }
 
+    // The last boss ends the comparison before generating its rewards.
+    static bool Prefix(RunSimulator __instance, CombatRoom combatRoom, ref Dictionary<string, object?> __result)
+    {
+        if (combatRoom.RoomType != RoomType.Boss || RunManager.Instance.DebugOnlyGetState()!.CurrentActIndex < 2)
+            return true;
+        __result = (Dictionary<string, object?>)AccessTools.Method(typeof(RunSimulator), "GameOverState")
+            .Invoke(__instance, [true])!;
+        return false;
+    }
+
     static async Task Generate(RewardsSet rewards)
     {
         await rewards.GenerateWithoutOffering();
         var run = RunManager.Instance.DebugOnlyGetState()!;
         await Hook.BeforeCombatRewardOffered(rewards, run, (CombatRoom)run.CurrentRoom!);
     }
+}
+
+// AncientEventModel.BeforeEventStarted calls CreatureCmd.Heal. The CLI's
+// extra direct HP write on the preceding map would bypass the native hooks.
+[HarmonyPatch(typeof(RunSimulator), "HealBetweenActs")]
+static class AncientHeal
+{
+    static bool Prefix() => false;
 }
 
 // The CLI queues just the first card offer. Keep the rest of the same set
@@ -286,21 +354,53 @@ static class NextReward
     }
 }
 
-// NTreasureRoom.OpenChest pays gold before relic picking. Return the same
-// task to the CLI when it asks for gold after the pick.
-[HarmonyPatch(typeof(TreasureRoomRelicSynchronizer), "PickRelicLocally")]
+// The CLI picks relic zero without asking. Pause after NTreasureRoom's gold
+// payment, then let the CLI perform the requested pick, including a skip.
+[HarmonyPatch(typeof(RunSimulator), "DetectDecisionPoint")]
 static class OpenChest
 {
     internal static TreasureRoom? Paid;
     internal static Task<int>? Gold;
+    internal static int? Pick;
 
-    static void Prefix()
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) =>
+        instructions.MethodReplacer(AccessTools.Method(typeof(RunSimulator), "TreasureState"),
+                                    AccessTools.Method(typeof(OpenChest), nameof(Offer)));
+
+    static Dictionary<string, object?> Offer(RunSimulator cli, TreasureRoom treasureRoom)
     {
-        var room = (TreasureRoom)RunManager.Instance.DebugOnlyGetState()!.CurrentRoom!;
-        Gold = room.DoNormalRewards();
+        var offered = RunManager.Instance.TreasureRoomRelicSynchronizer.CurrentRelics;
+        if (offered is not { Count: > 0 })
+            return (Dictionary<string, object?>)AccessTools.Method(typeof(RunSimulator), "TreasureState")
+                .Invoke(cli, [treasureRoom])!;
+        Gold = treasureRoom.DoNormalRewards();
         Gold.GetAwaiter().GetResult();
-        Paid = room;
+        Paid = treasureRoom;
+        var player = RunManager.Instance.DebugOnlyGetState()!.Players[0];
+        return new()
+        {
+            ["type"] = "decision", ["decision"] = "treasure",
+            ["context"] = AccessTools.Method(typeof(RunSimulator), "RunContext").Invoke(cli, null),
+            ["player"] = AccessTools.Method(typeof(RunSimulator), "PlayerSummary").Invoke(cli, [player]),
+            ["relics"] = offered.Select(r => r.Id.Entry)
+        };
     }
+
+    internal static Dictionary<string, object?> Choose(RunSimulator cli, int index)
+    {
+        var room = RunManager.Instance.DebugOnlyGetState()!.CurrentRoom;
+        if (room != Paid || index < -1 || index >= RunManager.Instance.TreasureRoomRelicSynchronizer.CurrentRelics!.Count)
+            throw new InvalidOperationException("Invalid treasure choice");
+        Pick = index < 0 ? null : index; // SkipRelicLocally calls PickRelicLocally(null).
+        return (Dictionary<string, object?>)AccessTools.Method(typeof(RunSimulator), "TreasureState")
+            .Invoke(cli, [room])!;
+    }
+}
+
+[HarmonyPatch(typeof(TreasureRoomRelicSynchronizer), "PickRelicLocally")]
+static class TreasureChoice
+{
+    static void Prefix(ref int? index) => index = OpenChest.Pick;
 }
 
 [HarmonyPatch(typeof(TreasureRoom), nameof(TreasureRoom.DoNormalRewards))]
@@ -338,6 +438,12 @@ static class HeadlessEvents
         yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(DenseVegetation), "Rest"));
         yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(JungleMazeAdventure), "SafetyInNumbers"));
         yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(PunchOff), "Nab"));
+        yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(Amalgamator), "CombineDefends"));
+        yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(Amalgamator), "CombineStrikes"));
+        // Trial's abandon confirmation closes both screens before killing the player.
+        yield return AccessTools.AsyncMoveNext(AccessTools.Method(typeof(RunManager), "AbandonInternal"));
+        yield return AccessTools.Method(typeof(Crusher), "BeforeDeath");
+        yield return AccessTools.Method(typeof(Rocket), "BeforeDeath");
     }
 
     static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
@@ -346,6 +452,9 @@ static class HeadlessEvents
         {
             if (instruction.operand is MethodInfo method &&
                 ((method.DeclaringType == typeof(NDebugAudioManager) && method.Name is "Play" or "Stop") ||
+                 (method.DeclaringType == typeof(NAudioManager) && method.Name == "PlayOneShot") ||
+                 (method.Name == "Close" && (method.DeclaringType == typeof(NCapstoneContainer) ||
+                                             method.DeclaringType == typeof(NMapScreen))) ||
                  (method.DeclaringType == typeof(NGame) && method.Name is "ScreenShakeTrauma" or "ScreenRumble")))
             {
                 yield return new CodeInstruction(OpCodes.Pop).MoveLabelsFrom(instruction);

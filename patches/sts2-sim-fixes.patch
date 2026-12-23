@@ -1,3 +1,6 @@
+# regent-04 adapted from https://github.com/hmty-CHEN/AlphaDefect-Public/tree/e7b9e721301563f6058285f637e0052b7708c17e/game-v0.111.0/engine/Sts2SimServe/patches
+# Copyright (c) 2026 Qiyue Chen, MIT. See sim/RunObserver/LICENSE-AlphaDefect.
+
 diff --git a/src/Sts2Sim.Core/Models/Cards/Abundance.cs b/src/Sts2Sim.Core/Models/Cards/Abundance.cs
 index 4a27ff74b144f736610f4ebd7efdcd27cc4eec8d..064fad9a0e41cc87d1ed322339b4092ff1ca4e43 100644
 --- a/src/Sts2Sim.Core/Models/Cards/Abundance.cs
@@ -30,6 +33,94 @@ index 3ef843b27fb18b377693d7caba4088e05c8c98ed..16be7598d55d09394b61f276de5a790c
 +    protected override int CanonicalEnergyCost => 0;
      protected override bool IsXEnergyCost => true;
  
+diff --git a/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs b/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs
+index 3564169de5a1ac7735aa17b25b866b2dbb3f0939..3c9d4a925a4e3fe391eea1893cb27d69111da53a 100644
+--- a/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs
++++ b/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs
+@@ -1,11 +1,16 @@
++// Adapted from https://github.com/hmty-CHEN/AlphaDefect-Public/blob/e7b9e721301563f6058285f637e0052b7708c17e/game-v0.111.0/engine/Sts2SimServe/patches/regent-04-catastrophe-madscience.patch
++// Copyright (c) 2026 Qiyue Chen, MIT. See sim/RunObserver/LICENSE-AlphaDefect.
++
++using Sts2Sim.Core.Combat;
++using Sts2Sim.Core.Commands;
+ using Sts2Sim.Core.Entities.Cards;
+ using Sts2Sim.Core.Entities.Creatures;
+ using Sts2Sim.Core.Helpers;
++using Sts2Sim.Core.Hooks;
+
+ namespace Sts2Sim.Core.Models.Cards;
+
+-/// <summary>随机自动打出抽牌堆2张可用卡。逐字移植选牌行为（<c>MegaCrit.Sts2.Core.Models.Cards.Catastrophe</c>）。
+-/// 偏离 #104：真实源码对被自动打出的卡统一传 target:null；本项目引擎对 AnyEnemy 等单体卡
+-/// 仍要求非空目标，因此仅这些类型先用 <c>CombatTargets</c> 显式定标。RandomEnemy 由牌的效果自行抽目标。</summary>
++/// <summary>Native Catastrophe.OnPlay calls CardCmd.AutoPlay with no target for each draw.
++/// When Test Subject is reviving the failed pick still leaves the draw pile.</summary>
+ public sealed class Catastrophe : CardModel
+ {
+@@ -39,5 +44,5 @@ public sealed class Catastrophe : CardModel
+             }
+
+-            // Native CardCmd.AutoPlay checks this before moving cards or choosing targets.
++            // Native CardCmd.AutoPlay returns before moving cards or choosing targets.
+             // Keep selecting on later iterations, as native Catastrophe does, but do not play.
+             if (CombatState!.IsOverOrEnding() || picked.Owner.Creature.IsDead)
+@@ -46,35 +51,35 @@ public sealed class Catastrophe : CardModel
+             }
+
+-            // Native CardCmd.AutoPlay moves an Unplayable fallback pick to its result pile
+-            // without running OnPlay. This direct AutoPlayAsync path needs the same guard.
+-            if (picked.Keywords.Contains(CardKeyword.Unplayable))
++            // Native CardCmd.AutoPlay: Unplayable, then hook vetoes, then the missing target,
++            // each moves the card to Play and on to its result pile without running OnPlay.
++            if (picked.Keywords.Contains(CardKeyword.Unplayable) ||
++                !Hook.ShouldPlay(CombatState!, picked, isAutoPlay: true))
+             {
+-                await picked.MoveToResultPileWithoutPlaying(CombatState!);
++                await MoveToResultPile(picked);
+                 continue;
+             }
+
+-            Creature? target = picked.TargetType switch
+-            {
+-                TargetType.AnyEnemy =>
+-                    CombatState!.RunState.Rng.CombatTargets.NextItem(CombatState!.HittableEnemies),
+-                TargetType.AnyAlly or TargetType.AnyPlayer =>
+-                    CombatState!.RunState.Rng.CombatTargets.NextItem(CombatState!.Allies),
+-                _ => null,
+-            };
+-
+-            // 偏离 #104 的补充：显式定标类型的目标池可能为空（例如敌人已全部死亡），
+-            // Rng.NextItem 在空集合上返回 null，而这些卡会在自己的 OnPlay 里抛异常。
+-            // RandomEnemy 不在此列；其效果可自行选择目标，不应预先消耗 CombatTargets。
+-            // Plan 08b-6 Task 8 的 A10 随机策略在种子 52 撞到该路径。
+-            if (target is null &&
+-                picked.TargetType is TargetType.AnyEnemy or TargetType.AnyAlly or TargetType.AnyPlayer)
++            Creature? target = null;
++            if (picked.TargetType is TargetType.AnyEnemy or TargetType.AnyAlly)
+             {
+-                continue;
++                target = CombatState!.RunState.Rng.CombatTargets.NextItem(
++                    CombatTargetCandidates.ForCard(CombatState!, picked.Owner, picked.TargetType));
++                if (target is null)
++                {
++                    await MoveToResultPile(picked);
++                    continue;
++                }
+             }
+
+-            await picked.AutoPlayAsync(target);
++            await picked.AutoPlayPrevalidatedWithResultAsync(target);
+         }
+     }
+
++    private async Task MoveToResultPile(CardModel card)
++    {
++        CardPileCmd.Add(card, PileType.Play);
++        await card.MoveToResultPileWithoutPlaying(CombatState!);
++    }
++
+     protected override void OnUpgrade() => _count += 1;
+ }
 diff --git a/src/Sts2Sim.Core/Models/Cards/Disintegration.cs b/src/Sts2Sim.Core/Models/Cards/Disintegration.cs
 index 4f6203dd962216f17801a10121dccbac307f3a58..7c2cd28b63f94645f9a50af4f7a901c46670f777 100644
 --- a/src/Sts2Sim.Core/Models/Cards/Disintegration.cs
@@ -41,6 +132,28 @@ index 4f6203dd962216f17801a10121dccbac307f3a58..7c2cd28b63f94645f9a50af4f7a901c4
 +    public int PowerAmount { get; set; } = 6;
      public override CardType Type => CardType.Status;
      public override CardRarity Rarity => CardRarity.Status;
+diff --git a/src/Sts2Sim.Core/Models/Cards/MadScience.cs b/src/Sts2Sim.Core/Models/Cards/MadScience.cs
+index b1cd8043e23c37e564e1bff2f7ad97438e9180e2..17884e0e4219e35ea371181ecd05546a1587d370 100644
+--- a/src/Sts2Sim.Core/Models/Cards/MadScience.cs
++++ b/src/Sts2Sim.Core/Models/Cards/MadScience.cs
+@@ -1,2 +1,5 @@
++// Adapted from https://github.com/hmty-CHEN/AlphaDefect-Public/blob/e7b9e721301563f6058285f637e0052b7708c17e/game-v0.111.0/engine/Sts2SimServe/patches/regent-04-catastrophe-madscience.patch
++// Copyright (c) 2026 Qiyue Chen, MIT. See sim/RunObserver/LICENSE-AlphaDefect.
++
+ using Sts2Sim.Core.Commands;
+ using Sts2Sim.Core.Entities.Cards;
+@@ -78,9 +81,7 @@ public sealed class MadScience : CardModel, ICardDamageVariableProvider
+     {
+         ArgumentNullException.ThrowIfNull(cardPlay.Target);
++        // MadScience.ExecuteAttack uses one AttackCommand. Vigor expires in AfterAttack.
+         int hits = Rider == MadScienceRider.Violence ? 3 : 1;
+-        for (int i = 0; i < hits; i++)
+-        {
+-            await DamageCmd.Attack(12m).FromCard(this, cardPlay).Targeting(cardPlay.Target).Execute();
+-        }
++        await DamageCmd.Attack(12m).WithHitCount(hits).FromCard(this, cardPlay).Targeting(cardPlay.Target).Execute();
+         if (Rider == MadScienceRider.Sapping)
+         {
 diff --git a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs b/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
 index 4e1302f4a506d941a0d046c6b8bf247b89b29fd9..c8c300644223aaaa94b2aa2e38f59c6103810524 100644
 --- a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
@@ -145,6 +258,60 @@ index a7d79bd910c9a02705f280cbff6e76f3ddd2c9b0..2a30aecb47c4ccef3f22c4b2d9430f6a
 +        room.Engine.State.CardSelectionSource = new LegacySelectionDecisionSource();
          return (player, room);
      }
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs b/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
+index 0a7982406aa0332cf40d206c6eeed1bd06f84482..f3640bb84403c91c83691b4c696cdbc1fbb73733 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
+@@ -28,9 +28,48 @@ public sealed class AutoPlayCardTests : IDisposable
+             typeof(IAmInvincible), typeof(MakeItSo), typeof(Catastrophe), typeof(BeatDown),
+             typeof(DecisionsDecisions), typeof(Bombardment), typeof(Clash), typeof(Neutralize), typeof(Dash),
+-            typeof(Ricochet), typeof(DaggerSpray),
++            typeof(Ricochet), typeof(DaggerSpray), typeof(MadScience), typeof(VigorPower),
+             typeof(WeakPower), typeof(TheBomb), typeof(TheBombPower), typeof(SerpentFormPower), typeof(BurstPower),
+         });
+     }
+
++    [Fact]
++    public async Task Catastrophe_WhileTestSubjectRevives_DiscardsUntargetablePicks()
++    {
++        var run = new RunState("catastrophe-revival", new Overgrowth());
++        Player player = Player.CreateForNewRun(ModelDb.Character<Regent>(), run);
++        run.AddPlayer(player);
++        var room = new CombatRoom(() => (TestSubject)ModelDb.Monster<TestSubject>().MutableClone());
++        await room.Enter(run);
++        Creature subject = room.Engine.State.HittableEnemies.Single();
++        subject.LoseHpInternal(subject.CurrentHp - 1, default);
++        await AddToHand<StrikeRegent>(player).PlayAsync(subject);
++        Assert.True(subject.GetPower<AdaptablePower>()!.IsReviving);
++
++        var combat = player.PlayerCombatState!;
++        foreach (var card in combat.DrawPile.Cards.ToList()) CardPileCmd.Remove(card);
++        var first = AddTo<StrikeRegent>(player, PileType.Draw);
++        var second = AddTo<StrikeRegent>(player, PileType.Draw);
++        int plays = combat.CardsPlayedThisTurn;
++        await AddToHand<Catastrophe>(player).PlayAsync(null);
++
++        Assert.Same(combat.DiscardPile, first.Pile);
++        Assert.Same(combat.DiscardPile, second.Pile);
++        Assert.Equal(plays + 1, combat.CardsPlayedThisTurn);
++    }
++
++    [Fact]
++    public async Task MadScience_Violence_UsesVigorForEveryHit()
++    {
++        var (player, room) = await CreateCombatAsync("violence-vigor");
++        var target = room.Engine.State.HittableEnemies.Single();
++        var card = AddToHand<MadScience>(player);
++        card.Configure(CardType.Attack, MadScienceRider.Violence);
++        await PowerCmd.Apply<VigorPower>(room.Engine.State, player.Creature, 1m, player.Creature, null);
++        int hp = target.CurrentHp;
++        await card.PlayAsync(target);
++        Assert.Equal(3 * (12 + 1), hp - target.CurrentHp);
++        Assert.Null(player.Creature.GetPower<VigorPower>());
++    }
++
+     public void Dispose() => ModelDb.ResetForTests();
+
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs b/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
 index ae47dd6abc2f8ea6aa53702d8455a2cf748f93e8..559a7e7872a0af4b0ec0f6a6faf6ad0dc80cef8b 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs

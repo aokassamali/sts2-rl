@@ -41,12 +41,13 @@ else
         git -C "$repo" read-tree HEAD
         git -C "$repo" apply --cached "$speed" "$fixes"
         if ! git -C "$repo" diff --quiet; then
-            # Exact full-index diffs before this speed update, in order:
-            # original hooks, speed, speed + fixes.
+            # Exact full-index diffs of earlier versions, in order:
+            # original hooks, speed, speed + fixes, pre-regent-04.
             case $(printf '%s\n' "$changes" | git -C "$repo" hash-object --stdin) in
                 311fc894aaf315891ac8bf07f0cdc136b8a54e66|\
                 d980de4c9a215ab7b335150a8ae5bbd5b2a8d6aa|\
-                c0e20263e30aec29d05be8b2658de92c8f783fcf)
+                c0e20263e30aec29d05be8b2658de92c8f783fcf|\
+                a70a62f89f04b1e80542b1b0e1a8ef4cff11281b)
                     git -C "$repo" diff -R "${diff_args[@]}" | git -C "$repo" apply - ;;
                 *) dirty_checkout ;;
             esac

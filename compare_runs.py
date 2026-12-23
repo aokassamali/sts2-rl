@@ -3,10 +3,13 @@
     compare_runs.py record 200    resume until 200 runs finish (including deaths)
     compare_runs.py compare       replay the recordings through RunSim
     compare_runs.py compare old   replay the previous 200 normal-flow recordings
+    compare_runs.py record 200 --acts 3   high-HP runs through Glory
+    compare_runs.py compare --acts 3      add --fresh to either command for a new set
 
 RunObserver restores the normal game's act selection, shop rolls and reward flow.
 """
 from collections import Counter, defaultdict
+import gzip
 import json
 import math
 import os
@@ -29,6 +32,7 @@ FOLDER = ROOT / "results/accuracy_runs"
 OBSERVER = ROOT / "sim/RunObserver"
 DLL = OBSERVER / "bin/Release/net9.0/RunObserver.dll"
 HUGE = 99_999
+ACTS = ROOT / "results/accuracy_acts"
 
 
 def build_observer():
@@ -76,16 +80,23 @@ def random_move(state, rng):
     if kind in ("event_choice", "rest_site"):
         enabled = [o for o in state["options"] if o.get("is_enabled", True) and not o.get("is_locked")]
         return action("choose_option", option_index=rng.choice(enabled)["index"])
+    if kind == "treasure":
+        return dict(cmd="treasure", index=rng.randrange(-1, len(state["relics"])))
     if kind == "shop":
         return rng.choice(stock(state))
     if kind == "card_reward":
         moves = [action("select_card_reward", card_index=c["index"]) for c in state["cards"]]
         if state["can_skip"]:
             moves.append(action("skip_card_reward"))
+        moves.extend(dict(cmd="alternative", key=k) for k in state.get("alternatives", []))
         return rng.choice(moves)
     if kind == "card_select":
         n = len(state["cards"])
-        count = rng.randint(state["min_select"], min(n, state["max_select"]))
+        low, high = min(n, state["min_select"]), min(n, state["max_select"])
+        # Cancel is a separate button. It never allows submitting a partial pick.
+        count = rng.randint(low - int(low > 0 and state.get("cancelable", False)), high)
+        if count < low:
+            return action("skip_select")
         if not count:
             return action("skip_select")
         # Run and CombatView offer only the first remaining copy outside
@@ -94,7 +105,10 @@ def random_move(state, rng):
         picks = []
         for i in rng.sample(range(n), count):
             if cards[i]["hand_index"] < 0:
-                i = next(j for j, c in enumerate(cards) if face(c) == face(cards[i])
+                # CombatView groups by enchantment ID, Run by ID and amount.
+                width = 3 if "hand" in state else 4
+                i = next(j for j, c in enumerate(cards) if c["hand_index"] < 0
+                         and face(c)[:width] == face(cards[i])[:width]
                          and c["cost"] == cards[i]["cost"] and j not in picks)
             picks.append(i)
         return action("select_cards", indices=",".join(map(str, picks)))
@@ -112,10 +126,12 @@ def compact(state):
     return state
 
 
-def record(number):
-    rng = random.Random(f"act1:{number}")
-    hp = HUGE if number % 2 == 0 else 0
-    run = dict(seed=f"run-{number}", hp=hp, steps=[], result=None)
+def record(number, cohort=None):
+    seed = f"{cohort or 'run'}-{number}"
+    rng = random.Random(seed if cohort else f"act1:{number}")
+    hp = HUGE if cohort or number % 2 == 0 else 0
+    run = dict(seed=seed, hp=hp, steps=[], result=None)
+    last_act = 3 if cohort else 1
     try:
         with open_engine(DLL) as send:
             state = send(dict(cmd="start_run", character="Ironclad", ascension=0,
@@ -127,26 +143,43 @@ def record(number):
                     raise ValueError(f"set_player changed {diff}")
                 state["player"] = player
             run["map"] = send(dict(cmd="get_map"))
+            act = 1
             while True:
                 kind, ctx = state["decision"], state["context"]
-                if ctx["act"] != 1:
+                if ctx["act"] > last_act:
                     raise RuntimeError(f"Left Act 1 before the boss result: {ctx}")
-                # The CLI auto-collects gold and returns the boss reward. Do not
-                # claim it or proceed to the next act (which heals the player).
-                if kind == "game_over" or (ctx["room_type"] == "Boss" and
+                # Only the final boss ends a run before claiming its rewards.
+                if kind == "game_over" or (ctx["act"] == last_act and ctx["room_type"] == "Boss" and
                                            kind == "card_reward" and not state.get("from_event")):
                     run["result"] = dict(won=state.get("victory", True), floor=ctx["floor"],
                                          **fields(state["player"], "hp", "max_hp"))
+                    if cohort:
+                        run["result"].update(fields(ctx, "act", "bosses_beaten"))
                     run["end"] = compact(state)
                     break
-                if state.get("round", 0) > 150 or len(run["steps"]) >= 2000:
+                if state.get("round", 0) > 150 or len(run["steps"]) >= (3000 if cohort else 2000):
                     raise TimeoutError(f"Stalled on floor {ctx['floor']} at {kind}")
                 step = dict(state=compact(state))
                 run["steps"].append(step)
-                if kind == "map_select":
+                if kind == "map_select" or act != ctx["act"]:
+                    act = ctx["act"]
                     step["map"] = send(dict(cmd="get_map"))
+                # The server folds removal and smithing into the parent menu.
+                if kind == "card_select" and len(run["steps"]) > 1 and state.get("cancelable"):
+                    prior = run["steps"][-2]
+                    if prior["move"].get("action") == "remove_card" or prior["state"]["decision"] == "rest_site":
+                        state = dict(state, cancelable=False)
                 step["move"] = random_move(state, rng)
                 state = send(step["move"])
+                # A failed action can leave IsPlayPhase true even after the CLI's
+                # five-second wait. Repeating End Turn would return the same frame forever.
+                # Ambergris grants another turn in the same round. Require
+                # the entire screen to be unchanged, apart from diagnostics.
+                if step["move"].get("action") == "end_turn" and state.get("decision") == "combat_play":
+                    previous = step["state"]
+                    if compact(state) | {"exception": None} == previous | {"exception": None}:
+                        raise TimeoutError(f"End turn stalled on floor {ctx['floor']}: "
+                                           f"{state.get('exception') or previous.get('exception', '')}")
     except Exception as error:
         run["error"] = f"{type(error).__name__}: {error}"
         run["result"] = None
@@ -155,40 +188,56 @@ def record(number):
 
 def save(path, data):
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, separators=(",", ":")) + "\n")
+    text = json.dumps(data, separators=(",", ":")) + "\n"
+    if path.suffix == ".gz":
+        temp.write_bytes(gzip.compress(text.encode(), compresslevel=3))
+    else:
+        temp.write_text(text)
     temp.replace(path)
+
+
+def load(path):
+    if path.suffix == ".gz":
+        with gzip.open(path) as f:
+            return json.load(f)
+    return json.loads(path.read_text())
 
 
 def recordings():
     return sorted(FOLDER.glob("[0-9]*.json"))
 
 
-def record_runs(count):
-    FOLDER.mkdir(parents=True, exist_ok=True)
-    paths = recordings()
-    finished = sum(bool(json.loads(p.read_text())["result"]) for p in paths)
+def record_runs(count, cohort=None):
+    folder = ACTS / cohort if cohort else FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = sorted(folder.glob("[0-9]*.json.gz")) if cohort else recordings()
+
+    def finished_run(run):
+        return bool(run["result"]) and (not cohort or run["result"]["act"] > 1)
+
+    finished = sum(finished_run(load(p)) for p in paths)
     if finished >= count:
         print(f"{finished} finished recordings already saved")
         return
     build_observer()
     started = time.monotonic()
     consecutive = 0
-    number = 1000
+    number = -1 if cohort else 1000
     while finished < count:
         number += 1
-        path = FOLDER / f"{number:04}.json"
+        path = folder / (f"{number:04}.json.gz" if cohort else f"{number:04}.json")
         if path.exists():
             continue
-        run = record(number)
+        run = record(number, cohort) if cohort else record(number)
         save(path, run)
-        if run["result"]:
+        if finished_run(run):
             finished += 1
             consecutive = 0
         else:
             consecutive += 1
         print(f"{finished}/{count} {run['seed']} steps={len(run['steps'])} "
-              f"{run['result'] or run['error'][:180]} elapsed={time.monotonic()-started:.1f}s", flush=True)
-        if consecutive == 5:
+              f"{run['result'] or run['error'].splitlines()[0][:150]} elapsed={time.monotonic()-started:.1f}s", flush=True)
+        if consecutive >= 5 and (not cohort or not run["steps"]):
             raise SystemExit("Five consecutive errors. Check the recordings before resuming.")
 
 
@@ -248,7 +297,7 @@ def event_amounts(state, item, price):
     values = item["vars"] or {}
     changes = Counter()
     for verb, key, literal, unit in re.findall(
-            r"(gain|lose|take|heal) (?:\{(\w+)\}|(\d+)) (max hp|hp|damage|gold)", text, re.I):
+            r"(gain|obtain|lose|take|heal) (?:\{(\w+)\}|(\d+)) (max hp|hp|damage|gold)", text, re.I):
         amount = values[key] if key else int(literal)
         changes[unit.lower()] += -amount if verb.lower() in ("lose", "take") else amount
     if "Upon pickup, raise your Max HP by {MaxHp}" in text:
@@ -258,12 +307,31 @@ def event_amounts(state, item, price):
     return (0 if price else changes["gold"]), changes["hp"] + changes["damage"], changes["max hp"]
 
 
+def button(event, item):
+    parts = item["text_key"].split(".")
+    key = parts[-1]
+    if event == "DOLL_ROOM" and key == "title":
+        return parts[0]  # The second page uses the relic's own title key.
+    if event == "TRIAL" and key in ("GUILTY", "INNOCENT"):
+        return parts[2] + "_" + key
+    if event == "COLOSSAL_FLOWER":
+        return re.sub("_[12]$", "", key)
+    if event == "ZEN_WEAVER" and key == "LOCKED":
+        # GenerateInitialOptions keeps each disabled button in its own place.
+        return ("BREATHING_TECHNIQUES", "EMOTIONAL_AWARENESS", "ARACHNID_ACUPUNCTURE")[item["index"]]
+    if event in ("WATERLOGGED_SCRIPTORIUM", "GRAVE_OF_THE_FORGOTTEN"):
+        return key.removesuffix("_LOCKED")
+    return key
+
+
 def event_option(state, item):
     event = state["event"]
-    key = item["text_key"].split(".")[-1]
+    key = button(event, item)
     variables = item["vars"] or {}
     relic, potion, price = item["relic"], None, 0
-    if event == "NEOW":
+    if item.get("relic_class"):
+        key = item["relic_class"]
+    elif event == "NEOW":
         key = key.title().replace("_", "")
     if event == "THE_FUTURE_OF_POTIONS":
         potion = item["potion"]
@@ -275,9 +343,10 @@ def event_option(state, item):
     cost = re.search(r"(?:Pay|Requires|Lose) \{(\w+)\} Gold", item["description"] or "")
     if cost:
         price = variables[cost[1]]
-    if event == "WATERLOGGED_SCRIPTORIUM":
-        # Locking the option changes the localization key only.
-        key = key.removesuffix("_LOCKED")
+    if (event, key) == ("RANWID_THE_ELDER", "GOLD"):
+        price = variables["Gold"]  # The price is in the title.
+    if event == "DOLL_ROOM" and item["text_key"].endswith(".title"):
+        relic = key
     # The CLI's numeric projection of a content variable (e.g. {Relic})
     # is 0. The fixed items are identified by their event and option.
     if (event, key) in {("DROWNING_BEACON", "BOTTLE"), ("POTION_COURIER", "GRAB_POTIONS")}:
@@ -328,6 +397,23 @@ EVENT_CARDS = {
     ("NEOW", "NEOWS_TORMENT"): ("NEOWS_FURY",),
     ("NEOW", "LARGE_CAPSULE"): ("STRIKE_IRONCLAD", "DEFEND_IRONCLAD"),
     ("NEOW", "LEAFY_POULTICE"): ("STRIKE_IRONCLAD", "DEFEND_IRONCLAD"),
+    ("AMALGAMATOR", "COMBINE_STRIKES"): ("ULTIMATE_STRIKE",),
+    ("AMALGAMATOR", "COMBINE_DEFENDS"): ("ULTIMATE_DEFEND",),
+    ("BUGSLAYER", "EXTERMINATION"): ("EXTERMINATE",),
+    ("BUGSLAYER", "SQUASH"): ("SQUASH",),
+    ("CRYSTAL_SPHERE", "PAYMENT_PLAN"): ("DEBT",),
+    ("FIELD_OF_MAN_SIZED_HOLES", "RESIST"): ("NORMALITY",),
+    ("GRAVE_OF_THE_FORGOTTEN", "CONFRONT"): ("DECAY",),
+    ("LOST_WISP", "CLAIM"): ("DECAY",),
+    ("REFLECTIONS", "SHATTER"): ("BAD_LUCK",),
+    ("SPIRIT_GRAFTER", "LET_IT_IN"): ("METAMORPHOSIS",),
+    ("THE_LANTERN_KEY", "KEEP_THE_KEY"): ("LANTERN_KEY",),
+    ("TRIAL", "MERCHANT_GUILTY"): ("REGRET",),
+    ("TRIAL", "MERCHANT_INNOCENT"): ("SHAME",),
+    ("TRIAL", "NOBLE_INNOCENT"): ("REGRET",),
+    ("TRIAL", "NONDESCRIPT_INNOCENT"): ("DOUBT",),
+    ("TRIAL", "NONDESCRIPT_GUILTY"): ("DOUBT",),
+    ("ZEN_WEAVER", "BREATHING_TECHNIQUES"): ("ENLIGHTENMENT",),
     ("BYRDONIS_NEST", "TAKE"): ("BYRDONIS_EGG",),
     ("ENDLESS_CONVEYOR", "SEAPUNK_SALAD"): ("FEEDING_FRENZY",),
     ("LUMINOUS_CHOIR", "REACH_INTO_THE_FLESH"): ("SPORE_MIND",),
@@ -362,8 +448,8 @@ def check_event_cards(steps, i, data, cards):
             return "bridge card", list(candidates), linked
     else:
         expected = [(event_option(state, o)[1], "CARD." + card, False, "")
-                    for o in state["options"]
-                    for card in EVENT_CARDS.get((state["event"], o["text_key"].split(".")[-1]), ())]
+                    for o in state["options"] if not o["is_locked"]
+                    for card in EVENT_CARDS.get((state["event"], button(state["event"], o)), ())]
         actual = [(key, c[0], c[1], c[5]) for key, c in linked]
         if Counter(expected) != Counter(actual):
             return "event cards", expected, actual
@@ -430,48 +516,62 @@ def fight_action(state, move, cards):
 SKIP = ("skip",)
 
 
+def pick_options(state, remaining, count):
+    # Separate slots in hand. For identical off-hand cards, Run takes
+    # the first unpicked copy in the original candidate order.
+    live = "hand" in state
+    choices = {}
+    if not live:
+        options = deck_options(remaining.values(), 0)
+    for i, c in remaining.items():
+        if live:
+            key = "card", real_card(c, True), 0
+            if c["hand_index"] >= 0:
+                key = *key, c["hand_index"]
+        else:
+            key = options[face(c)]
+        choices.setdefault(key, i)
+    if count >= state["min_select"] or count == 0 and state.get("cancelable"):
+        choices[SKIP] = None
+    return choices
+
+
 def picks(state, move):
     """Expand a CLI subset into the server's successive decisions."""
-    live = "hand" in state
     cards = state["cards"]
     low, high = state["min_select"], min(state["max_select"], len(cards))
-    if low == len(cards):
+    if low == len(cards) and not state.get("cancelable"):
         return
     remaining = dict(enumerate(cards))
-
-    # Hand copies have separate slots. Off-hand copies share one slot,
-    # even for multi-select.
-    def offered_card(c):
-        key = "card", real_card(c, live), 0
-        if live and c["hand_index"] >= 0:
-            return *key, c["hand_index"]
-        return key
-
     selected = move["args"].get("indices", "")
     indices = list(map(int, selected.split(","))) if selected else []
     if len(indices) < high:
         indices.append(None)
     for n, index in enumerate(indices):
-        if live:
-            offered = list(dict.fromkeys(offered_card(c) for c in remaining.values()))
-            choice = offered_card(remaining[index]) if index is not None else SKIP
+        options = pick_options(state, remaining, n)
+        if index is None:
+            choice = SKIP
         else:
-            options = deck_options(remaining.values(), 0)
-            offered = list(options.values())
-            choice = options[face(remaining[index])] if index is not None else SKIP
-        if n >= low:
-            offered.append(SKIP)
-        if index is not None:
+            # A historical recording may pick a different Goopy amount
+            # behind one off-hand slot. Report the unavailable move as a diff.
+            card = remaining[index]
+            choice = next((k for k, j in options.items() if j is not None and
+                           (j == index or (card["hand_index"] < 0 and face(remaining[j]) == face(card)
+                                           and remaining[j]["cost"] == card["cost"]))),
+                          ("unoffered pick", face(card)))
             remaining.pop(index)
-        if live or len(offered) > 1:
-            yield "card_pick", offered, choice, (low, high)
+        if "hand" in state or len(options) > 1:
+            yield "card_pick", list(options), choice, (low, high)
 
 
 def menu(step, following, rooms):
     """Return the legal actions in terms of the things they point to."""
     state, move = step["state"], step["move"]
     kind = state["decision"]
-    args, name = move.get("args", {}), move["action"]
+    if kind == "treasure":
+        items = [option("relic", relic=r) for r in state["relics"]] + [SKIP]
+        return "treasure", items, items[move["index"]]
+    args, name = move.get("args", {}), move.get("action")
     if kind == "combat_play":
         # The full hand, including effect previews, is checked separately.
         cards = [real_card(c)[:-1] for c in state["hand"]]
@@ -488,8 +588,13 @@ def menu(step, following, rooms):
         return "card_pick", items, items[args["bundle_index"]]
     if kind == "card_reward":
         items = [("card", real_card(c), 0) for c in state["cards"]]
-        chosen = SKIP if name == "skip_card_reward" else items[args["card_index"]]
-        return "card_reward", list(dict.fromkeys(items)) + ([SKIP] if state["can_skip"] else []), chosen
+        alternatives = {k: option("reward_alternative", option_key(k)) for k in state.get("alternatives", [])}
+        if move.get("cmd") == "alternative":
+            chosen = alternatives[move["key"]]
+        else:
+            chosen = SKIP if name == "skip_card_reward" else items[args["card_index"]]
+        offered = list(dict.fromkeys(items)) + ([SKIP] if state["can_skip"] else [])
+        return "card_reward", offered + list(alternatives.values()), chosen
     player = state["player"]
     if kind == "shop":
         items, selected = [], None
@@ -554,12 +659,19 @@ def decisions(run, types):
     pos = coord(run["map"]["current_coord"])
     steps = run["steps"]
     skip = False
+    act = 1
     for i, step in enumerate(steps):
+        if "move" not in step and run.get("error"):
+            break
         if skip:
             skip = False
             continue
         state = step["state"]
         kind, player = state["decision"], state["player"]
+        if state.get("context", {}).get("act", 1) != act:
+            act = state["context"]["act"]
+            graph = Map(step["map"], types)
+            pos = coord(step["map"]["current_coord"])
         if kind == "map_select":
             graph = Map(step["map"], types)
             current = coord(step["map"]["current_coord"])
@@ -571,7 +683,7 @@ def decisions(run, types):
             expected = sorted((pt, room[0]) for pt, room in rooms.items())
             if choices != expected:
                 raise MapMismatch(i, "get_map rooms", choices, expected)
-            if state["room"] == "Treasure":
+            if state["room"] == "Treasure" and steps[i-1]["state"]["decision"] != "treasure":
                 # TreasureState takes the first relic before returning to the map.
                 # Silver Crucible can suppress both gold and the entire offer.
                 before = steps[i-1]["state"]["player"]["relics"]
@@ -585,6 +697,8 @@ def decisions(run, types):
                 yield i, rooms, *pick
             continue
         following = steps[i+1] if i+1 < len(steps) else None
+        if not following and not run["result"] and kind in ("shop", "rest_site"):
+            break  # A failed removal or smith may have no choice of card to replay.
         label, items, selected = menu(step, following, rooms)
         if kind in ("rest_site", "shop") and selected and selected[0] in ("card", "remove_card"):
             skip = following["state"]["decision"] == "card_select"
@@ -734,6 +848,62 @@ def screen(obs, labels):
     return data, kind, floor
 
 
+class Difference(Exception):
+    """The first field, real value and simulator value that disagree."""
+
+
+def check_prompt(obs, labels, names, encounters, steps, i, rooms, kind, menu_items, limits):
+    state = steps[i]["state"]
+    ctx = state["context"]
+    data, shown, floor = screen(obs, labels)
+    boss = encounters[data["boss"]-1] if data["boss"] else None
+    # The two act variants have disjoint boss pools.
+    act = "Overgrowth" if boss in ("CEREMONIAL_BEAST_BOSS", "THE_KIN_BOSS", "VANTOM_BOSS") else "Underdocks"
+    act = {1: act, 2: "Hive", 3: "Glory"}.get(data["act"])
+    for key, a, b in (("choice", kind, shown), ("floor", ctx["floor"], floor),
+                      ("act", ctx["act_name"], act), ("boss", ctx["boss"]["id"], boss)):
+        if a != b:
+            raise Difference((key, a, b))
+    visible = sim_rooms(data, labels)
+    if sorted(rooms.values()) != sorted(visible):
+        raise Difference(("room_ahead", sorted(rooms.values()), sorted(visible)))
+    cards = sim_cards(obs.cards, labels, data["card_enchants"])
+    if any(data["card_enchants"][len(cards):]):
+        raise Difference(("card_enchants padding", 0, data["card_enchants"][len(cards):]))
+    if kind == "card_pick" and state["decision"] == "card_select":
+        # Multi-picks leave picked, disabled cards on screen. Check
+        # those enchantments too, independently of the legal moves.
+        saved = {real_card(c, live=True)[:-1] for c in state["cards"] if c["hand_index"] < 0}
+        grid = {c[:-1] for c, z in zip(cards, obs.zone[0].tolist()) if z == 2}
+        if saved != grid:
+            raise Difference(("pick cards", sorted(saved - grid), sorted(grid - saved)))
+    if kind == "event":
+        if diff := check_event_cards(steps, i, data, cards):
+            raise Difference(diff)
+    for field in ("option_gold", "option_hp", "option_max_hp"):
+        if any(value for value, k in zip(data[field], data["option_kinds"]) if kind != "event" or not k):
+            raise Difference((field, 0, data[field]))
+    key, relic = asked(steps, i) if kind == "card_pick" else (0, None)
+    source = labels["relic"][data["asked_relic"]].split(".")[1] if data["asked_relic"] else None
+    if (key, relic) != (data["asked_key"], source):
+        raise Difference(("asked", (key, relic), (data["asked_key"], source)))
+    # CLI treasure is automatic. Its player summary is after the grant,
+    # so compare it on the next shared prompt, not against pre-grant HP.
+    if kind != "treasure" or state["decision"] == "treasure":
+        real, actual = common(state, obs, labels, names, data, cards)
+        if diff := first_difference(real, actual):
+            raise Difference(diff)
+    if limits and tuple(obs.picks[0].tolist()) != limits:
+        raise Difference(("picks", limits, obs.picks[0].tolist()))
+    offered, moves = sim_menu(obs, labels, data, visible, cards, state)
+    expected, received = Counter(menu_items), Counter(offered)
+    if expected != received:
+        missing = list((expected - received).elements())
+        extra = list((received - expected).elements())
+        raise Difference(("options", missing, extra))
+    return moves
+
+
 def replay(sim, obs, run, labels, names, counts):
     """Compare successive shared prompts. Never substitute an action after a difference."""
     steps = run["steps"]
@@ -759,56 +929,18 @@ def replay(sim, obs, run, labels, names, counts):
             number += 1
             return stop(error.args, "CLI map inconsistency")
         state = steps[i]["state"]
-        ctx = state["context"]
         number += 1
         if result and result.ended:
             return stop(("early end", kind, result.error or result.outcome))
         counts[kind] += 1
-        data, shown, floor = screen(obs, labels)
-        boss = sim.encounters[data["boss"]-1] if data["boss"] else None
-        # The two act variants have disjoint boss pools.
-        act = "Overgrowth" if boss in ("CEREMONIAL_BEAST_BOSS", "THE_KIN_BOSS", "VANTOM_BOSS") else "Underdocks"
-        for key, a, b in (("choice", kind, shown), ("floor", ctx["floor"], floor),
-                          ("act", ctx["act_name"], act), ("boss", ctx["boss"]["id"], boss)):
-            if a != b:
-                return stop((key, a, b))
-        visible = sim_rooms(data, labels)
-        if sorted(rooms.values()) != sorted(visible):
-            return stop(("room_ahead", sorted(rooms.values()), sorted(visible)))
-        cards = sim_cards(obs.cards, labels, data["card_enchants"])
-        if any(data["card_enchants"][len(cards):]):
-            return stop(("card_enchants padding", 0, data["card_enchants"][len(cards):]))
-        if kind == "card_pick" and state["decision"] == "card_select":
-            # Multi-picks leave picked, disabled cards on screen. Check
-            # those enchantments too, independently of the legal moves.
-            saved = {real_card(c, live=True)[:-1] for c in state["cards"] if c["hand_index"] < 0}
-            grid = {c[:-1] for c, z in zip(cards, obs.zone[0].tolist()) if z == 2}
-            if saved != grid:
-                return stop(("pick cards", sorted(saved - grid), sorted(grid - saved)))
-        if kind == "event":
-            if diff := check_event_cards(steps, i, data, cards):
-                return stop(diff)
-        for field in ("option_gold", "option_hp", "option_max_hp"):
-            if any(value for value, k in zip(data[field], data["option_kinds"]) if kind != "event" or not k):
-                return stop((field, 0, data[field]))
-        key, relic = asked(steps, i) if kind == "card_pick" else (0, None)
-        source = labels["relic"][data["asked_relic"]].split(".")[1] if data["asked_relic"] else None
-        if (key, relic) != (data["asked_key"], source):
-            return stop(("asked", (key, relic), (data["asked_key"], source)))
-        # CLI treasure is automatic. Its player summary is after the grant,
-        # so compare it on the next shared prompt, not against pre-grant HP.
-        if kind != "treasure":
-            real, actual = common(state, obs, labels, names, data, cards)
-            if diff := first_difference(real, actual):
-                return stop(diff)
-        if limits and tuple(obs.picks[0].tolist()) != limits:
-            return stop(("picks", limits, obs.picks[0].tolist()))
-        offered, moves = sim_menu(obs, labels, data, visible, cards, state)
-        expected, received = Counter(menu_items), Counter(offered)
-        if expected != received:
-            missing = list((expected - received).elements())
-            extra = list((received - expected).elements())
-            return stop(("options", missing, extra))
+        if "bosses_beaten" in state["context"]:
+            beaten = result.bosses_beaten if result else 0
+            if beaten != state["context"]["bosses_beaten"]:
+                return stop(("bosses_beaten", state["context"]["bosses_beaten"], beaten))
+        try:
+            moves = check_prompt(obs, labels, names, sim.encounters, steps, i, rooms, kind, menu_items, limits)
+        except Difference as error:
+            return stop(error.args[0])
         if selected not in moves:
             return stop(("move", selected, list(moves)))
         obs, (result,) = sim.step([moves[selected]])
@@ -816,9 +948,14 @@ def replay(sim, obs, run, labels, names, counts):
             return stop(("server", run["seed"], result.error or result.seed))
     number += 1
     i = len(run["steps"]) - 1
+    if not run["result"]:
+        # A diagnostic prefix can never be scored as a completed run.
+        return (obs if result and result.ended else None), None
     if not result or result.outcome not in (1, 2):
         return stop(("outcome", run["result"], result))
     final = dict(won=result.outcome == 1, floor=result.floor, hp=result.hp, max_hp=result.max_hp)
+    if "act" in run["result"]:
+        final.update(act=result.act, bosses_beaten=result.bosses_beaten)
     if diff := first_difference(run["result"], final, "result"):
         return stop(diff)
     counts["results"] += 1
@@ -849,7 +986,8 @@ def coverage(run, totals):
             totals["used"][item["id"]] += 1
     for name, values in seen.items():
         totals[name].update(k for _, k in values)
-    totals["acts"][run["map"]["context"]["act_name"]] += 1
+    for name in {s["state"]["context"]["act_name"] for s in run["steps"]}:
+        totals["acts"][name] += 1
     totals["outcomes"][("high" if run["hp"] else "normal") +
                        ("_won" if run["result"]["won"] else "_lost")] += 1
     if (end := run["end"]).get("encounter") and end["room"] == "Boss":
@@ -863,28 +1001,30 @@ def groups(problems):
     return result
 
 
-def compare(files, output):
+def compare(files, output, acts=1):
     names = power_names()
     paths, errors, queue = [], [], []
     totals = defaultdict(Counter)
     for path in files:
-        run = json.loads(path.read_text())
+        run = load(path)
         if not run["result"] or run.get("error"):
             last = run["steps"][-1]["state"] if run["steps"] else {}
             errors.append(dict(seed=run["seed"], cause=detail(last) or "startup",
                                error=run.get("error", "incomplete")))
-            continue
+            if acts == 1 or not last:
+                continue
+        else:
+            coverage(run, totals)
         paths.append(path)
         queue.append((run["seed"], run["hp"]))
-        coverage(run, totals)
-    problems = []
+    problems, partial = [], []
     if not queue:
-        print(f"runs={len(errors)} errors={len(errors)} finished=0 matched=0/0 choices=0")
+        print(f"runs={len(errors)} errors={len(errors)} finished=0 matched=0/{len(errors) if acts > 1 else 0} choices=0")
         for kind, examples in groups(errors).items():
             print("error", kind, len(examples), examples[0]["seed"], examples[0]["error"][:140])
         return
     from sts2rl.sim import RunSim
-    with RunSim(queue, slots=1) as sim:
+    with RunSim(queue, slots=1, acts=acts) as sim:
         labels = {k: list(v) for k, v in (sim.card_vocab | sim.enemy_vocab | sim.run_vocab).items()}
         for power in labels["power"][2:]:
             entry = power.split(".")[1]
@@ -892,16 +1032,17 @@ def compare(files, output):
         totals["choices"].update(dict.fromkeys(labels["choice"][1:], 0))
         obs = None
         for path in paths:
-            run = json.loads(path.read_text())
+            run = load(path)
             if obs is None:
                 obs = sim.reset()
             obs, diff = replay(sim, obs, run, labels, names, totals["choices"])
             if diff:
-                problems.append(diff)
-    n = len(paths)
+                (problems if run["result"] else partial).append(diff)
+    n = len(files) - len(errors)
     results = totals["choices"].pop("results", 0)
-    score = f"{100*(n-len(problems))/n:.1f}%" if n else "n/a"
-    print(f"runs={n+len(errors)} errors={len(errors)} finished={n} matched={n-len(problems)}/{n} "
+    denominator = len(files) if acts > 1 else n
+    score = f"{100*(n-len(problems))/denominator:.1f}%" if denominator else "n/a"
+    print(f"runs={n+len(errors)} errors={len(errors)} finished={n} matched={n-len(problems)}/{denominator} "
           f"({score}) choices={sum(totals['choices'].values())} results={results}")
     for name in ("outcomes", "acts", "rooms", "travel", "bosses", "choices", "encounters",
                  "events", "relics", "potions", "used"):
@@ -913,11 +1054,26 @@ def compare(files, output):
         print("first", kind, len(examples), e["seed"], f"floor={e['floor']} choice={e['choice']}",
               e["field"], "real", str(e["real"])[:130], "sim", str(e["sim"])[:130])
     save(output / "differences.json", problems)
+    if acts > 1:
+        save(output / "errors.json", errors)
+        save(output / "prefixes.json", partial)
+        for cause, examples in groups(partial).items():
+            print("before error", cause, len(examples), examples[0]["seed"])
 
 
 def main():
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    if sys.argv[1:] == ["compare"]:
+    if "--acts" in sys.argv:
+        cohort = "fresh" if "--fresh" in sys.argv else "acts"
+        args = [a for a in sys.argv[1:] if a != "--fresh"]
+        if args == ["compare", "--acts", "3"]:
+            folder = ACTS / cohort
+            compare(sorted(folder.glob("[0-9]*.json.gz")), folder, acts=3)
+        elif args[0] == "record" and args[2:] == ["--acts", "3"]:
+            record_runs(int(args[1]), cohort)
+        else:
+            raise SystemExit(__doc__)
+    elif sys.argv[1:] == ["compare"]:
         compare(recordings(), FOLDER)
     elif sys.argv[1:] == ["compare", "old"]:
         old = FOLDER / "old"

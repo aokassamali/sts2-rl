@@ -162,3 +162,89 @@ class CompareRunsTests(unittest.TestCase):
             list(runs.decisions(run, ["monster", "shop", "boss"]))
         self.assertEqual(error.exception.step, 0)
         self.assertEqual(error.exception.args[0], "get_map rooms")
+
+    def test_chest_skip_and_pick_have_distinct_commands(self):
+        from compare_policy import actions
+        state = dict(decision="treasure", relics=["A", "B"])
+        kind, offers, commands = actions(state, {})
+        self.assertEqual(kind, "treasure")
+        self.assertEqual(len(offers), 3)
+        self.assertEqual(commands[runs.SKIP], (dict(cmd="treasure", index=-1), None))
+        for i, relic in enumerate(state["relics"]):
+            move, _ = commands[runs.option("relic", relic=relic)]
+            self.assertEqual(move["index"], i)
+            self.assertEqual(runs.menu(dict(state=state, move=move), None, {})[-1], offers[i])
+
+    def test_ancient_uses_relic_class_for_key(self):
+        item = dict(text_key="DARV.pages.INITIAL.options.SNECKO_EYE",
+                    relic="SNECKO_EYE", relic_class="SneckoEye", vars={}, description="", is_locked=False)
+        self.assertEqual(runs.event_option(dict(event="DARV"), item),
+                         runs.option("event_option", runs.option_key("SneckoEye"), relic="SNECKO_EYE"))
+
+    def test_trial_verdict_depends_on_the_defendant(self):
+        item = dict(text_key="TRIAL.pages.NOBLE.options.INNOCENT", description="Obtain 300 Gold.",
+                    is_locked=False, vars={}, relic=None)
+        value = runs.event_option(dict(event="TRIAL"), item)
+        self.assertEqual(value, runs.option("event_option", runs.option_key("NOBLE_INNOCENT"),
+                                            amounts=(300, 0, 0)))
+        item["text_key"] = "TRIAL.pages.MERCHANT.options.INNOCENT"
+        self.assertEqual(runs.button("TRIAL", item), "MERCHANT_INNOCENT")
+
+    def test_ancient_sees_new_map(self):
+        def graph(kind):
+            boss = dict(row=2, col=1, type="Boss")
+            return dict(current_coord=dict(row=0, col=1), boss=boss,
+                        rows=[[dict(row=1, col=1, type=kind, children=[boss])]])
+
+        options = [dict(text_key=f"DARV.pages.INITIAL.options.{k}", description="",
+                        vars={}, is_locked=False, relic=k, relic_class=k.title()) for k in ("A", "B")]
+        event = dict(decision="event_choice", context=dict(act=2),
+                     player=dict(relics=[]), event="DARV", options=options)
+        step = dict(state=event, move=runs.action("choose_option", option_index=0), map=graph("Shop"))
+        run = dict(map=graph("Monster"), steps=[step], result={"won": True})
+        prompt, = runs.decisions(run, ["monster", "shop", "boss"])
+        self.assertEqual(prompt[1][1, 1], ("shop", ((0, 0), (0, 0), (1, 1))))
+
+    def test_compressed_recording(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "0000.json.gz"
+            run = dict(seed="acts-0", result=None, error="timeout", steps=[])
+            runs.save(path, run)
+            self.assertEqual(runs.load(path), run)
+            with redirect_stdout(io.StringIO()) as out:
+                runs.compare([path], path.parent, acts=3)
+            self.assertIn("errors=1 finished=0 matched=0/1", out.getvalue())
+
+    def test_canceling_a_pick_does_not_allow_half_the_minimum(self):
+        cards = [card("a"), card("b"), card("c")]
+        state = dict(decision="card_select", cards=cards, min_select=2, max_select=2, cancelable=True)
+        cancel, = runs.picks(state, runs.action("skip_select"))
+        self.assertEqual(cancel[2:], (runs.SKIP, (2, 2)))
+        first, second = runs.picks(state, runs.action("select_cards", indices="1,2"))
+        self.assertIn(runs.SKIP, first[1])
+        self.assertNotIn(runs.SKIP, second[1])
+        self.assertEqual(first[-1], (2, 2))
+        move = runs.random_move(state, random.Random(1))
+        self.assertEqual(move, runs.action("skip_select"))
+
+    def test_different_offhand_amount_cannot_replay_as_first_copy(self):
+        cards = [dict(card("a"), enchantment_id="GOOPY", enchantment_amount=i) for i in (5, 6)]
+        state = dict(decision="card_select", hand=[], cards=cards, min_select=1, max_select=1)
+        pick, = runs.picks(state, runs.action("select_cards", indices="1"))
+        self.assertNotIn(pick[2], pick[1])
+        self.assertEqual(pick[2], ("unoffered pick", runs.face(cards[1])))
+        for i in range(5):
+            self.assertEqual(runs.random_move(state, random.Random(i))["args"]["indices"], "0")
+
+    def test_card_reward_alternatives_are_named(self):
+        from compare_policy import actions
+        state = dict(decision="card_reward", cards=[dict(card("a"), index=0)],
+                     can_skip=True, alternatives=["SACRIFICE", "REROLL"])
+        _, items, commands = actions(state, {})
+        self.assertIn(runs.SKIP, commands)
+        self.assertEqual(len(items), 4)
+        for key in state["alternatives"]:
+            label = runs.option("reward_alternative", runs.option_key(key))
+            move, _ = commands[label]
+            self.assertEqual(move, dict(cmd="alternative", key=key))
+            self.assertEqual(runs.menu(dict(state=state, move=move), None, {})[2], label)
