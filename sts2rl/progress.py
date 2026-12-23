@@ -151,7 +151,7 @@ if (D.tune) {
   const tested = key => net.filter(t => t[key] != null).map(t => ({x: t.minutes, y: t[key]}));
   const number = n => n == null ? "—" : n.toFixed(1);
   const rate = n => n == null ? "—" : pct(n);
-  $("tablenote").textContent = `Latest evaluation on ${seeds}`;
+  $("tablenote").textContent = `Latest evaluation on ${seeds} at Ascension ${D.tune.ascension ?? 0}`;
   if (acts === 1) {
     const note = rules == null ? "No saved rules score for these seeds" : `Rules player cleared ${pct(rules)}`;
     const refs = rules == null ? [] : [{name: "Rules", y: rules}];

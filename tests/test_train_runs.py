@@ -26,8 +26,9 @@ from train_runs import main, rules_rate, save, start, summary, training_seeds, u
 
 class Script:
     """One slot. Each letter is a screen, and ends maps move numbers to outcomes."""
+    ascension = 0
     run_vocab = {"choice": dict(fight=1, card_pick=2, card_reward=3, map=4, rest=5),
-                 "room_type": {"elite": 3}, "option_kind": {"heal": 1}}
+                 "room_type": {"elite": 3, "boss": 7}, "option_kind": {"heal": 1}}
     enemy_vocab = {"enemy": {"MONSTER." + e: i for i, e in enumerate(ELITES + LATER_ELITES, 2)}}
 
     def __init__(self, screens, floors, guesses, ends, forced=(), beaten=None):
@@ -401,6 +402,38 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual([next(seeds), next(seeds)], ["train-34", "train-35"])
 
 
+class AscensionTests(unittest.TestCase):
+    @unittest.skipUnless(BENCH.is_file(), "Requires Sts2Bench")
+    def test_start_resets_only_the_ascension_column_when_changing_levels(self):
+        with tempfile.TemporaryDirectory() as folder, RunSim([], slots=1, ascension=10) as sim:
+            path = Path(folder) / "start.pt"
+            net = RunNet(sim.card_vocab, sim.enemy_vocab, sim.run_vocab, len(sim.encounters))
+            vocabs = dict(cards=sim.card_vocab, enemies=sim.enemy_vocab, run=sim.run_vocab, encounters=sim.encounters)
+            save(path, net, torch.optim.Adam(net.parameters()), vocabs, {}, "cpu", ascension=10)
+            saved = torch.load(path, weights_only=True)
+            self.assertEqual(saved.pop("ascension"), 10)
+            for source in ({"ascension": 10}, {"ascension": 5}, {}):
+                torch.save(saved | source, path)
+                with self.subTest(source=source), patch("sys.stdout", new_callable=io.StringIO) as log:
+                    new, _, _ = start(sim, None, "cpu", .001, path)
+                    expected = net.player.project.weight.detach().clone()
+                    changed = source.get("ascension", 0) != 10
+                    if changed:
+                        expected[:, 9] = 0
+                    self.assertTrue(torch.equal(new.player.project.weight, expected))
+                    self.assertEqual("Zeroed" in log.getvalue(), changed)
+
+    def test_resume_rejects_different_ascension(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for saved, target in [({"ascension": 10}, 0), ({"network": {}}, 10)]:
+                torch.save(saved, Path(folder) / "checkpoint.pt")
+                args = ["train_runs.py", folder, "--ascension", str(target), "--start", "unused.pt"]
+                with patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO) as err:
+                    with self.assertRaises(SystemExit):
+                        main()
+                    self.assertIn(f"Checkpoint requires --ascension {saved.get('ascension', 0)}", err.getvalue())
+
+
 class EvaluationTests(unittest.TestCase):
     def test_offers_count_screens_and_rests_use_the_selected_option(self):
         sim = Script("MMMMM", [6] * 5, [0.] * 5, {})
@@ -444,6 +477,18 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual([a["clear_rate"] for a in row["acts"]], [2/3, 1/3, 1/3])
         self.assertEqual([a["elites_beaten_per_run"] for a in row["acts"]], [0., .5, 0.])
 
+    def test_reaching_the_first_final_boss_counts(self):
+        sim = Script("F", [48], [0.], {})
+        sim.ascension = 10
+        obs = sim.obs
+        obs.cards = (torch.zeros(2, 2),)
+        obs.run.update(act=torch.tensor([3, 3]), potion_ids=torch.zeros(2, 2),
+                       room_types=torch.tensor([[7], [0]]), room_ahead=torch.zeros(2, 1, 7, 2))
+        stats = EvaluationStats(sim, acts=3)
+        stats.record(obs, ["a", None], torch.zeros(2, dtype=torch.long), torch.tensor([True, False]))
+        row = summary([FullRun("a", act=3, bosses_beaten=2)], stats, 3)["acts"][2]
+        self.assertEqual((row["reached_boss"], row["clear_rate"]), (1., 0.))
+
     def test_old_page_and_appending_to_an_old_log(self):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
@@ -459,8 +504,9 @@ class EvaluationTests(unittest.TestCase):
             self.assertIsNone(page()["log"][0]["elites_beaten_per_run"])
             upgrade_log(path)
             upgrade_log(path)
+            self.assertTrue(path.read_text().endswith("1,64,0,,1,4,,0\n"))
             with path.open("a") as f:
-                f.write("2,128,0,,1,4,0.5\n")
+                f.write("2,128,0,,1,4,0.5,0\n")
             self.assertEqual([r["elites_beaten_per_run"] for r in page()["log"]], [None, .5])
 
     def test_errors_do_not_count_as_losses(self):

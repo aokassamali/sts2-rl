@@ -45,13 +45,14 @@ class FullRun(Run):
     bosses_beaten: int = 0
 
 
-def play(seeds, make_player, slots=64, max_decisions=3000, max_rounds=150, acts=1):
+def play(seeds, make_player, slots=64, max_decisions=3000, max_rounds=150, acts=1, ascension=0):
     """make_player(sim) returns a callable (observation, active seeds) -> move per slot."""
     result = FullRun if acts > 1 else Run
     runs = {s: result(s) for s in seeds}
     if len(runs) != len(seeds):
         raise ValueError("Expected distinct seeds")
-    with RunSim(seeds, slots=min(len(seeds), slots), max_decisions=max_decisions, acts=acts) as sim:
+    with RunSim(seeds, slots=min(len(seeds), slots), max_decisions=max_decisions, acts=acts,
+                ascension=ascension) as sim:
         choose = make_player(sim)
         monsters = [s.removeprefix("MONSTER.") for s in sim.enemy_vocab["enemy"]]
         events = list(sim.run_vocab["event"])

@@ -1,7 +1,7 @@
 """Play random runs and repeat the first batch with different slots and workers.
 
     check_runs.py 1000
-    check_runs.py 1000 --acts 3 --high-hp
+    check_runs.py 1000 --acts 3 --ascension 10 --high-hp
 
 Normal runs favor playing a card or potion as in check_decks.py. High-HP runs
 choose uniformly, including end turn, to exercise long fights and large piles.
@@ -95,7 +95,7 @@ def measure(obs, peaks, kinds):
         peaks[name] = max(peaks[name], cards.sum(axis=1).max())
 
 
-def play(n, hp, slots, threads, repeat, report=True, acts=1, coverage=None):
+def play(n, hp, slots, threads, repeat, report=True, acts=1, coverage=None, ascension=0):
     # Trace the first occupant of each repeated slot, including every tensor and result.
     traces = [hashlib.blake2b() for _ in range(repeat)]
     active = set(range(repeat))
@@ -107,7 +107,7 @@ def play(n, hp, slots, threads, repeat, report=True, acts=1, coverage=None):
     cutoffs = Counter()
     longest = None
     seeds = ((str(i), hp) for i in range(n))
-    with RunSim(seeds, slots=slots, threads=threads, acts=acts, coverage=coverage) as sim:
+    with RunSim(seeds, slots=slots, threads=threads, acts=acts, coverage=coverage, ascension=ascension) as sim:
         kinds = sim.run_vocab["choice"]
         counts = np.zeros(len(kinds), dtype=int)
         start = time.perf_counter()
@@ -174,7 +174,7 @@ def play(n, hp, slots, threads, repeat, report=True, acts=1, coverage=None):
     if decisions != counts[1:].sum() or decisions != choices[1:].sum():
         raise AssertionError("Decision count differs from the choices sent")
     if report:
-        print(f"runs={finished} hp={hp or 'normal'} won={outcomes[1]} lost={outcomes[2]} "
+        print(f"runs={finished} hp={hp or 'normal'} ascension={ascension} won={outcomes[1]} lost={outcomes[2]} "
               f"stalled={outcomes[3]} errors={outcomes[4]} "
               f"slots={slots} threads={threads} choices={decisions} seconds={seconds:.3f} "
               f"choices/s={decisions/seconds:.1f} runs/s={finished/seconds:.2f}")
@@ -200,6 +200,7 @@ def main():
     parser.add_argument("runs", type=int, default=1000, nargs="?")
     parser.add_argument("--high-hp", action="store_true")
     parser.add_argument("--acts", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--ascension", type=int, choices=range(11), default=0)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("runs must be positive")
@@ -207,11 +208,11 @@ def main():
     repeat = min(args.runs, 16)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "coverage" if args.acts > 1 else None
-        traces = play(args.runs, hp, 64, 1, repeat, acts=args.acts, coverage=path)
+        traces = play(args.runs, hp, 64, 1, repeat, acts=args.acts, coverage=path, ascension=args.ascension)
     threads = min(2, len(os.sched_getaffinity(0)))
     if threads == 1:
         print("repeat uses 1 thread because only 1 CPU is allowed", flush=True)
-    again = play(repeat, hp, 16, threads, repeat, report=False, acts=args.acts)
+    again = play(repeat, hp, 16, threads, repeat, report=False, acts=args.acts, ascension=args.ascension)
     for i, (a, b) in enumerate(zip(traces, again)):
         if a != b:
             raise AssertionError(f"Determinism mismatch for seed={i}")

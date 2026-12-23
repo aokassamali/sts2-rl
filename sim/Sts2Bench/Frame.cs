@@ -91,7 +91,7 @@ readonly record struct FrameSizes(int Cards, bool Full)
         : Cards * Enemies);
 }
 
-sealed class Frame(Layout layout, int n, FrameSizes size, bool runs)
+sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascension)
 {
     private const int Intents = 4;
 
@@ -157,7 +157,7 @@ sealed class Frame(Layout layout, int n, FrameSizes size, bool runs)
         playerStats[row, 4] = combat?.MaxEnergy ?? 0;
         playerStats[row, 5] = player.Gold;
         playerStats[row, 6] = round;
-        playerStats[row, 7] = 0; // A0
+        playerStats[row, 7] = ascension;
         playerStats[row, 8] = run.CurrentActIndex + 1;
         playerStats[row, 9] = run.TotalFloor;
         WritePowers(row, 0, hero, heroIds, heroAmounts);

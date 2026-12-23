@@ -57,6 +57,7 @@ class EvaluationStats:
         self.elites = EliteFights(sim, acts=acts)
         self.kinds = sim.run_vocab["choice"]
         self.elite = sim.run_vocab["room_type"]["elite"]
+        self.boss = sim.run_vocab["room_type"]["boss"] if acts == 3 and sim.ascension == 10 else None
         self.heal = sim.run_vocab["option_kind"]["heal"]
         self.at_boss = set()
         self.maps, self.offers, self.taken = Counter(), Counter(), Counter()
@@ -65,8 +66,12 @@ class EvaluationStats:
     def record(self, obs, seeds, moves, fighting):
         seeds = [(s, a) if s is not None else None for s, a in zip(seeds, obs.run["act"].tolist())]
         self.elites.observe(obs, seeds, fighting)
-        # Only the boss has no next rooms. Floors can vary with the map.
+        # At A10 the first Act 3 boss leads directly to the last boss.
         at_boss = fighting & ~obs.run["room_types"].any(1)
+        if self.boss is not None:
+            next_is_boss = obs.run["room_types"][:, 0] == self.boss
+            bosses_after = obs.run["room_ahead"][:, 0, self.boss - 1, 1]
+            at_boss |= fighting & (obs.run["act"] == 3) & next_is_boss & (bosses_after == 0)
         self.at_boss.update(seeds[i] for i in at_boss.nonzero().flatten().tolist())
         room, option = menu_offsets(obs)
         for i, kind in enumerate(obs.run["choice"].tolist()):

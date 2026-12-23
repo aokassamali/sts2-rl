@@ -68,7 +68,7 @@ def summary(runs, stats=None, acts=1):
 
 
 @torch.no_grad()
-def evaluate(network, seeds, device, slots, acts=1):
+def evaluate(network, seeds, device, slots, acts=1, ascension=0):
     def make_player(sim):
         nonlocal stats
         stats = EvaluationStats(sim, acts)
@@ -86,31 +86,35 @@ def evaluate(network, seeds, device, slots, acts=1):
     stats = None
     network.eval()
     try:
-        runs = score_runs.play(seeds, make_player, slots=slots, acts=acts)
+        runs = score_runs.play(seeds, make_player, slots=slots, acts=acts, ascension=ascension)
         return summary(runs, stats, acts)
     finally:
         network.train()
 
 
-def save(path, network, optimizer, vocabs, done, device, elite_bonus=0., acts=1):
+def save(path, network, optimizer, vocabs, done, device, elite_bonus=0., acts=1, ascension=0):
     temp = path.with_suffix(".tmp")
     torch.save(dict(network=network.state_dict(), optimizer=optimizer.state_dict(), vocabs=vocabs,
-                    done=done, elite_bonus=elite_bonus, acts=acts, rng=torch.get_rng_state(),
+                    done=done, elite_bonus=elite_bonus, acts=acts, ascension=ascension, rng=torch.get_rng_state(),
                     cuda_rng=torch.cuda.get_rng_state() if device == "cuda" else None), temp)
     temp.replace(path)
 
 
 def upgrade_log(path):
-    """Give pre-bonus rows an empty final field before appending new updates."""
+    """Older rows lack elite counts and were all played at ascension zero."""
     if path.exists():
         lines = path.read_text().splitlines()
-        if lines and "elites_beaten_per_run" not in lines[0].split(","):
+        columns = {"elites_beaten_per_run": "", "ascension": "0"}
+        missing = [key for key in columns if lines and key not in lines[0].split(",")]
+        if missing:
+            header = lines[0] + "," + ",".join(missing)
+            suffix = "," + ",".join(columns[key] for key in missing)
             temp = path.with_suffix(".tmp")
-            temp.write_text(lines[0] + ",elites_beaten_per_run\n" + "".join(s + ",\n" for s in lines[1:]))
+            temp.write_text(header + "\n" + "".join(s + suffix + "\n" for s in lines[1:]))
             temp.replace(path)
 
 
-def copy_run_weights(network, vocabs, path):
+def copy_run_weights(network, vocabs, path, ascension=0):
     """Start a new policy from a run checkpoint. Encounter IDs are one-based."""
     source = torch.load(path, map_location="cpu", weights_only=True)
     old = source["vocabs"]
@@ -123,8 +127,13 @@ def copy_run_weights(network, vocabs, path):
     boss = "situation.boss.weight"
     extra = fresh[boss][count + 1:]
     policy[boss] = torch.cat((policy[boss], extra))
+    previous = source.get("ascension", 0)
+    if previous != ascension:
+        # player_features[9] was always zero at A0, leaving its weights random.
+        policy["player.project.weight"][:, 9].zero_()
+        print(f"Zeroed player ascension column 9 for transfer from A{previous} to A{ascension}.", flush=True)
     network.load_state_dict(policy | value)
-    print(f"Copied all policy weights from {path} by name, including {count} encounters. "
+    print(f"Copied policy weights from {path} by name, including {count} encounters. "
           f"Fresh: {len(extra)} new encounter rows, value head and optimizer.", flush=True)
 
 
@@ -139,7 +148,7 @@ def start(sim, saved, device, learning_rate, source=None):
         if device == "cuda" and saved["cuda_rng"] is not None:
             torch.cuda.set_rng_state(saved["cuda_rng"])
     elif source is not None:
-        copy_run_weights(network, vocabs, source)
+        copy_run_weights(network, vocabs, source, sim.ascension)
     else:
         copy_fight_weights(network, sim)
     network.to(device)
@@ -180,6 +189,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--acts", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--ascension", type=int, choices=range(11), default=0)
     parser.add_argument("--start", type=Path, metavar="CHECKPOINT", help="start a new run from this RunNet policy")
     parser.add_argument("--hours", type=float, default=6)
     parser.add_argument("--eval-minutes", type=float, default=15)
@@ -204,12 +214,16 @@ def main():
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True) if checkpoint.exists() else None
     if saved and saved.get("acts", 1) != args.acts:
         parser.error(f"Checkpoint requires --acts {saved.get('acts', 1)}, got {args.acts}")
+    if saved and saved.get("ascension", 0) != args.ascension:
+        parser.error(f"Checkpoint requires --ascension {saved.get('ascension', 0)}, got {args.ascension}")
     if saved and saved.get("elite_bonus", 0.) != args.elite_bonus:
         parser.error(f"Checkpoint requires --elite-bonus {saved.get('elite_bonus', 0.)}, got {args.elite_bonus}")
     done = saved["done"] if saved else dict(seconds=0., moves=0, runs=0, batches=0, updates=0, pieces=0,
                                            seed=args.seed, last_test=0.)
     seeds = [f"tune-{i}" for i in range(args.eval_runs)]
-    tune = dict(first=seeds[0], last=seeds[-1], acts=args.acts, rules=rules_rate(seeds) if args.acts == 1 else None)
+    settings = dict(acts=args.acts, ascension=args.ascension)
+    tune = dict(first=seeds[0], last=seeds[-1], **settings,
+                rules=rules_rate(seeds) if args.acts == 1 and args.ascension == 0 else None)
     limit = args.hours * 3600
     started = perf_counter() - done["seconds"]
     stopping = []
@@ -225,9 +239,9 @@ def main():
 
     def test(player="network"):
         show("testing")
-        result = evaluate(network, seeds, device, args.slots, args.acts)
+        result = evaluate(network, seeds, device, args.slots, **settings)
         minutes = 0. if player == "untrained" else done["seconds"] / 60
-        row = dict(player=player, minutes=minutes, moves=done["moves"], **result)
+        row = dict(player=player, ascension=args.ascension, minutes=minutes, moves=done["moves"], **result)
         print("test", json.dumps(row), flush=True)
         with (args.folder / "tests.jsonl").open("a") as file:
             file.write(json.dumps(row) + "\n")
@@ -237,12 +251,13 @@ def main():
     state = "crashed"
     try:
         with RunSim(training_seeds(done), slots=args.slots, threads=args.threads, max_decisions=3000,
-                    acts=args.acts) as sim:
+                    **settings) as sim:
             network, optimizer, vocabs = start(sim, saved, device, args.learning_rate, args.start)
             bosses = [0] * args.slots
             elites = EliteFights(sim, args.elite_bonus, args.acts)
             upgrade_log(args.folder / "log.csv")
-            print(f"{device}, {done['moves']} moves, next seed train-{done['seed']}", flush=True)
+            print(f"{device}, ascension={args.ascension}, {done['moves']} moves, next seed train-{done['seed']}",
+                  flush=True)
             show("training")
             next_save = done["seconds"] + 60
             try:
@@ -262,11 +277,11 @@ def main():
                     done["updates"] += int(stats["steps"] > 0)
                     done["pieces"] += stats["pieces"]
                     row = dict(minutes=done["seconds"] / 60, moves=done["moves"], runs=done["runs"],
-                               next_seed=done["seed"], warmup=int(warmup), **stats)
+                               next_seed=done["seed"], warmup=int(warmup), **stats, ascension=args.ascension)
                     append(args.folder / "log.csv", row)
                     if done["seconds"] >= next_save:
                         print(json.dumps({k: round(v, 3) for k, v in row.items() if v is not None}), flush=True)
-                        save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, args.acts)
+                        save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, **settings)
                         show("training")
                         next_save = done["seconds"] + 60
                     if not stopping and done["seconds"] - done["last_test"] >= args.eval_minutes * 60:
@@ -278,7 +293,7 @@ def main():
                 if not stopping or not str(error).startswith("Sts2Bench exited"):
                     raise
             done["seconds"] = perf_counter() - started
-            save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, args.acts)
+            save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, **settings)
         state = "stopped" if stopping else "finished"
     finally:
         show(state)

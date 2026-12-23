@@ -117,7 +117,7 @@ sealed class RoomCounts
 {
     private readonly Dictionary<MapPoint, int[,]> cache = new();
 
-    // A room counts its children, never itself. The boss has no rooms after it.
+    // Count descendants only, including the second boss behind the first at A10.
     public int[,] After(MapPoint point)
     {
         if (cache.TryGetValue(point, out var counts)) return counts;

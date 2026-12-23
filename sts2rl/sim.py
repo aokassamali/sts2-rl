@@ -93,7 +93,7 @@ class Result(NamedTuple):
 
 
 class RunResult(NamedTuple):
-    """Floors count from 1 at Neow. Bosses count from the winning move, before rewards."""
+    """Floors count from 1 at Neow. bosses_beaten counts acts cleared, starting on the winning move."""
 
     number: int
     seed: str
@@ -113,7 +113,7 @@ class RunResult(NamedTuple):
 
 class _Sim:
     def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False,
-                 max_decisions=None, acts=1, coverage=None):
+                 max_decisions=None, acts=1, coverage=None, ascension=0):
         self.slots = slots
         self._rows = np.arange(slots)
         self._items = enumerate(items)
@@ -128,7 +128,7 @@ class _Sim:
         if max_cards is not None:
             args.extend(["--max-cards", str(max_cards)])
         if runs:
-            args.append("--runs")
+            args.extend(["--runs", "--ascension", str(ascension)])
             if acts != 1:
                 args.extend(["--acts", str(acts)])
             if coverage is not None:
@@ -316,11 +316,14 @@ class RunSim(_Sim):
     """Play seeds or (seed, HP) pairs through the requested act. Zero HP uses the normal start."""
 
     def __init__(self, seeds, slots=64, threads=1, max_cards=None, max_decisions=None, acts=1,
-                 coverage=None):
+                 coverage=None, ascension=0):
         if acts not in (1, 2, 3):
             raise ValueError("acts must be 1, 2 or 3")
+        if type(ascension) is not int or not 0 <= ascension <= 10:
+            raise ValueError("ascension must be between 0 and 10")
+        self.ascension = ascension
         super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions,
-                         acts=acts, coverage=coverage)
+                         acts=acts, coverage=coverage, ascension=ascension)
 
     @property
     def current_seeds(self):

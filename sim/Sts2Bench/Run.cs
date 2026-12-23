@@ -35,12 +35,13 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private int decisions;
     private (EventModel Event, int Key)? lastOption;
 
-    public Run(string seed, int hp, int acts, IReadOnlyDictionary<string, int> encounters, RunCoverage? coverage)
+    public Run(string seed, int hp, int acts, int ascension, IReadOnlyDictionary<string, int> encounters,
+        RunCoverage? coverage)
     {
         this.acts = acts;
         this.encounters = encounters;
         this.coverage = coverage;
-        run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: 0);
+        run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: ascension);
         player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
         run.AddPlayer(player);
         if (hp > 0)
@@ -64,6 +65,12 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             coverage?.Visit(Act, combat.RoomType.ToString(), encounter.IdEntry);
         if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true } room)
         {
+            if (run.Map.SecondBossMapPoint is { } second && run.CurrentMapPoint != second)
+            {
+                // RunDriver resolves victory effects and travel. Its next choice is still in this act.
+                boss = (Act, encounters[run.CurrentActSecondBossEncounter!.IdEntry]);
+                return;
+            }
             // Credit the killing move even if the next screen is still a boss reward.
             bossesBeaten = Act;
             if (Act == acts) throw new BossDefeated(room);

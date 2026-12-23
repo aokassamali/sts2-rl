@@ -1,4 +1,5 @@
 """Act boundaries and compatibility of the one- and multi-act protocols."""
+import hashlib
 import random
 import unittest
 
@@ -15,6 +16,62 @@ def random_move(obs, rng, row=0):
 
 @unittest.skipUnless(BENCH.is_file(), "Build Sts2Bench with bash scripts/setup_sim.sh")
 class FullRunTests(unittest.TestCase):
+    def test_ascension_zero_frames(self):
+        # Raw frames from 22da50d, from reset through the winning move of each run.
+        expected = {
+            1: "3f9229d0335af3fc667c11ddd4359c3e70b78f81fd980b9e743d26bd6e23efe4",
+            2: "db5ebba3e338af7a95872b5d1531112adb325f80af285e49aafd9dc511754c36",
+            3: "381a42b764e962c8ba0ded17b8a9e02320e070b16146a2b8bd41da920bf3d809",
+        }
+        for acts, digest in expected.items():
+            with self.subTest(acts=acts), RunSim([(0, 99999)], slots=1, acts=acts, ascension=0) as sim:
+                rng = random.Random(0)
+                frame = sim._exchange()
+                trace = hashlib.sha256(frame.tobytes())
+                while not frame["result"][0, 0]:
+                    frame = sim._exchange([rng.choice(np.flatnonzero(frame["move_mask"][0]))])
+                    trace.update(frame.tobytes())
+                self.assertEqual(trace.hexdigest(), digest)
+
+    def test_ascension_ten_start(self):
+        for level in (-1, 11):
+            with self.assertRaises(ValueError):
+                RunSim([0], ascension=level)
+        with RunSim([0], slots=1, ascension=10) as sim:
+            obs = sim.reset()
+            bane = sim.card_vocab["card"]["CARD.ASCENDERS_BANE"]
+            self.assertEqual(obs.copies[0, 0, obs.piles[0][0] == bane].item(), 1)
+            self.assertEqual(obs.run["potion_slots"].item(), 2)  # Three at A0.
+            self.assertEqual(obs.player[0][0, 9].item(), 1.)
+
+    def test_double_boss(self):
+        rng = random.Random(0)
+        with RunSim([(0, 99999)], slots=1, acts=3, ascension=10) as sim:
+            obs = sim.reset()
+            boss = sim.run_vocab["room_type"]["boss"]
+            seen = set()
+            while True:
+                obs, (r,) = sim.step([random_move(obs, rng)])
+                if r.ended:
+                    break
+                if r.act != 3:
+                    continue
+                self.assertEqual(r.bosses_beaten, 2)
+                # Check every choice, including the card pick that opens the second fight.
+                expected = "AEONGLASS_BOSS" if r.floor <= 48 else "QUEEN_BOSS"
+                self.assertEqual(sim.encounters[obs.run["boss"].item() - 1], expected)
+                if r.floor in (34, 47, 48, 49):
+                    seen.add(r.floor)
+                    rooms = obs.run["room_types"][0]
+                    ahead = obs.run["room_ahead"][0, :, boss - 1]
+                    if r.floor < 49:
+                        self.assertEqual(rooms[0] == boss, r.floor >= 47)
+                        self.assertTrue((ahead[rooms != 0] == {34: 2, 47: 1, 48: 0}[r.floor]).all())
+                    else:
+                        self.assertFalse(rooms.any())
+            self.assertEqual((r.outcome, r.floor, r.bosses_beaten), (1, 48 + 1, 3), r)
+            self.assertEqual(seen, {34, 47, 48, 49})
+
     def test_first_act_frames(self):
         # Compare the original wire arrays, including raw player stats and padding.
         with RunSim([(7, 99999)], slots=1) as sim:
