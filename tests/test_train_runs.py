@@ -15,6 +15,7 @@ from sts2rl.agents.fight_net import CHECKPOINT, copy_fight_weights
 from sts2rl.loss import total_loss
 from sts2rl.model import RunNet
 from sts2rl.progress import write_page
+from sts2rl.reward import run_reward
 from sts2rl.run_stats import EliteFights, EvaluationStats
 from sts2rl.run_training import Batch, in_fight, learn, piece_credit, play_batch, split_pieces, standardize
 from sts2rl.sim import BENCH, Observation, RunResult, RunSim
@@ -113,7 +114,7 @@ class EliteTests(unittest.TestCase):
                 sim.obs.enemies["enemy_ids"][0, 0] = 2
                 elites = EliteFights(sim, .25)
                 moves, ended, _ = sim.play(3, elites=elites)
-                self.assertEqual(moves.reward.tolist(), [float(outcome == 1), 0, 0])
+                torch.testing.assert_close(moves.reward, torch.tensor([run_reward(0, outcome == 1), 0, 0]))
                 self.assertEqual(elites.finish(ended), 0)
                 self.assertFalse(elites.active)
 
@@ -131,6 +132,12 @@ class EliteTests(unittest.TestCase):
 
 
 class PieceTests(unittest.TestCase):
+    def setUp(self):
+        # The numbers below were worked out by hand with a win worth 1.
+        fixed = patch.dict("sts2rl.reward.BOSS_REWARD", {1: 1})
+        fixed.start()
+        self.addCleanup(fixed.stop)
+
     def example(self, outcome, forced=()):
         return Script("MFPRMF", [15, 16, 16, 16, 16, 17], [.5, .4, .5, .6, .7, .8],
                       {5: outcome}, forced).play(6)
