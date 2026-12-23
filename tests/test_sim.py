@@ -140,6 +140,21 @@ class FightSimTests(unittest.TestCase):
             self.assertEqual(obs.player[1][0, 0, 0], sim.enemy_vocab["power"]["POWER.SHRINK_POWER"])
             self.assertEqual(obs.cards[5][0, :5, 0].tolist(), [4, 4, 4, 4, 5])
 
+    def test_unmovable_only_doubles_move_block(self):
+        deck = ["CARD.UNMOVABLE", "CARD.PILLAR_OF_CREATION", "CARD.SHROUD", "CARD.DEFEND_IRONCLAD"]
+        with FightSim([], slots=1, fights=[(BOSS, "0", 80, deck)]) as sim:
+            obs = sim.reset()
+            ids = sim.card_vocab["card"]
+            pos = obs.cards[0][0].tolist().index(ids[deck[0]]) + 1
+            move = (obs.moves[0][0] == pos).nonzero().item()
+            obs, _ = sim.step([move])
+            cards, _, _, _, keys, amounts = obs.cards
+            for name, block in zip(deck[1:], (2, 3, 10)):
+                with self.subTest(card=name):
+                    i = cards[0].tolist().index(ids[name])
+                    mask = keys[0, i] == sim.card_vocab["effect"]["block"]
+                    self.assertEqual(amounts[0, i, mask].item(), block)
+
     def test_custom_deck(self):
         deck = ["CARD.ANGER", "CARD.ARMAMENTS", "CARD.HEADBUTT"] * 5
         starter = ["CARD.STRIKE_IRONCLAD"] * 5 + ["CARD.DEFEND_IRONCLAD"] * 4 + ["CARD.BASH"]

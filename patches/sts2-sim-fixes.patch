@@ -12,6 +12,17 @@ index f39395073f2e3076bbe4ae09e936074bad79b437..1d27329f139321d7dfcdbba67e423397
 +        "Dowsing._unknownRoomsEntered",
          "SpoilsMap.<SpoilsActIndex>k__BackingField", "SpoilsMap.<SpoilsCoord>k__BackingField",
          "Guilty._combatsCompleted", "TheHunt._pendingCardRewards", "ThrummingHatchet._playedOnTurnNumber",
+diff --git a/src/Sts2Sim.Core/Commands/CardPileCmd.cs b/src/Sts2Sim.Core/Commands/CardPileCmd.cs
+index 539728156ce59766c65d5777d140cd81a8134ff4..87f7578a559a16fd6fb035c7bfdd938ff10db493 100644
+--- a/src/Sts2Sim.Core/Commands/CardPileCmd.cs
++++ b/src/Sts2Sim.Core/Commands/CardPileCmd.cs
+@@ -383,5 +383,5 @@ public static class CardPileCmd
+     public static void Remove(CardModel card)
+     {
+-        if (!card.IsRemovable)
++        if (card.Pile?.Type == PileType.Deck && !card.IsRemovable)
+         {
+             throw new InvalidOperationException("Eternal cards cannot be removed from the persistent deck.");
 diff --git a/src/Sts2Sim.Core/Commands/PotionCmd.cs b/src/Sts2Sim.Core/Commands/PotionCmd.cs
 index 768347af95195d6140db9c612cdbe81fb2fcfd5e..7056878f1d950af70e7d635d673606a8a88cf778 100644
 --- a/src/Sts2Sim.Core/Commands/PotionCmd.cs
@@ -82,7 +93,7 @@ index 4a8be20e3b735ff67b2cbea33f2b18da9e5c2214..e190f2581063ef1d825ba30918a2d96e
          {
              throw new InvalidOperationException("No empty potion slot available.");
 diff --git a/src/Sts2Sim.Core/Models/CardModel.cs b/src/Sts2Sim.Core/Models/CardModel.cs
-index 67f9ceff1841f03529324d1ac395ade0b5ff6775..32956181aedd150533d6647fb0bbfedd25930770 100644
+index 67f9ceff1841f03529324d1ac395ade0b5ff6775..d04feffddc254ad231047b7bb51eea917003c36e 100644
 --- a/src/Sts2Sim.Core/Models/CardModel.cs
 +++ b/src/Sts2Sim.Core/Models/CardModel.cs
 @@ -101,5 +101,7 @@ public abstract class CardModel : AbstractModel, ICombatStateDescriptionContribu
@@ -94,6 +105,16 @@ index 67f9ceff1841f03529324d1ac395ade0b5ff6775..32956181aedd150533d6647fb0bbfedd
 +        if (IsXEnergyCost || Pile is null || Pile.Type == PileType.Deck)
              return resolvedCost;
 
+@@ -462,7 +464,7 @@ public abstract class CardModel : AbstractModel, ICombatStateDescriptionContribu
+     }
+
+-    public bool IsRemovable => Pile?.Type != PileType.Deck || !HasKeyword(CardKeyword.Eternal);
++    public bool IsRemovable => !HasKeyword(CardKeyword.Eternal);
+
+-    public bool IsTransformable => Pile?.Type != PileType.Deck || !HasKeyword(CardKeyword.Eternal);
++    public bool IsTransformable => IsRemovable || Pile?.Type != PileType.Deck;
+
+     public IReadOnlyCollection<CardTag> Tags => CanonicalTags;
 @@ -648,5 +650,19 @@ public abstract class CardModel : AbstractModel, ICombatStateDescriptionContribu
      {
          AssertMutable();
@@ -365,6 +386,18 @@ index c236cba4cb5cc1a51b080172b520e72a9f984911..89108ae5054e7e72ece3925ffff626fe
 +                CardModel? transform = (await CardSelectCmd.FromDeckForTransformation(Owner, 1, this)).FirstOrDefault();
                  if (transform is not null) await CardCmd.TransformToRandom(transform, Rng, RunState);
                  break;
+diff --git a/src/Sts2Sim.Core/Models/Events/Reflections.cs b/src/Sts2Sim.Core/Models/Events/Reflections.cs
+index 9a5ac8dfa2c0826b6b354229e4c4522bb0691927..5bb5e660df90e48865b86ed380e0547622109513 100644
+--- a/src/Sts2Sim.Core/Models/Events/Reflections.cs
++++ b/src/Sts2Sim.Core/Models/Events/Reflections.cs
+@@ -51,5 +51,6 @@ public sealed class Reflections : EventModel
+             var copy = (CardModel)original.MutableClone();
+             copy.AssignOwner(Owner);
+-            await CardPileCmd.AddToDeck(copy, original);
++            // Shatter passes null for clonedBy. Bing Bong copies each addition.
++            await CardPileCmd.AddToDeck(copy);
+         }
+
 diff --git a/src/Sts2Sim.Core/Models/Events/Symbiote.cs b/src/Sts2Sim.Core/Models/Events/Symbiote.cs
 index 67775a195dc9bd9278e592699947d698c69d1816..47353e1770f5b4042587e9bc152d6e5d1f0f5c17 100644
 --- a/src/Sts2Sim.Core/Models/Events/Symbiote.cs
@@ -636,7 +669,7 @@ index 48215e377ddc87b8098c4d8118476be4a87fe3ef..ac00484bfde2e8960c72a05bc76dbb85
          "BeatingRemnant._hpLostThisTurn", "BrilliantScarf._cardsPlayed",
          "FakeOrichalcum._shouldTrigger", "Orichalcum._shouldTrigger",
 diff --git a/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs b/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
-index b6d867031ba305ec66c98f06bb05b34bf45f0531..efa3b186b31350ad861d3709fb5a4b038d496fe1 100644
+index b6d867031ba305ec66c98f06bb05b34bf45f0531..daf77b671b97f750e6c7db25ad6e6a5bf792ca9d 100644
 --- a/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
 +++ b/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
 @@ -121,6 +121,6 @@ public static partial class VisibleContentProjection
@@ -664,6 +697,14 @@ index b6d867031ba305ec66c98f06bb05b34bf45f0531..efa3b186b31350ad861d3709fb5a4b03
 +            badge = relic.Owner.PlayerCombatState.TurnNumber;
          if (relic is StoneCalendar)
          {
+@@ -258,5 +269,6 @@ public static partial class VisibleContentProjection
+
+     private static bool IsInCombat(RelicModel relic) =>
+-        relic.Owner?.Creature.CombatState?.IsLiveCombat() == true;
++        // Combat-layout events prepare creatures before combat starts.
++        relic.Owner?.Creature.CombatState is CombatState { Engine.IsInProgress: true };
+
+     public static VisibleContent ForPotion(PotionModel potion)
 diff --git a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs b/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
 index 2f8aa887da2aee1a7af8020537981d1219736c25..9d941d55830493eec9810b4ea5b4cbadf8e9087b 100644
 --- a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
@@ -790,6 +831,17 @@ index 0a7982406aa0332cf40d206c6eeed1bd06f84482..2c7082b6875ae76ac543b47fadd5784a
 +        }
      }
 
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Cards/GreedTests.cs b/tests/Sts2Sim.Core.Tests/Models/Cards/GreedTests.cs
+index c4b0c89f0aa17d38e537df34ad287cff34659ad3..c33e085ab0387de5144296a2f2aecd27eecfbf09 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Cards/GreedTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Cards/GreedTests.cs
+@@ -81,5 +81,5 @@ public sealed class GreedTests : IDisposable
+         CardPileCmd.Add(combatCopy, PileType.Hand);
+
+-        Assert.True(combatCopy.IsRemovable);
++        Assert.False(combatCopy.IsRemovable);
+         Assert.True(combatCopy.IsTransformable);
+
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs b/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
 index ae47dd6abc2f8ea6aa53702d8455a2cf748f93e8..559a7e7872a0af4b0ec0f6a6faf6ad0dc80cef8b 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
@@ -813,10 +865,10 @@ index 7abae33557247bdceb31458b5d517ec2a0ba792d..d8ee3254938f8976e4922efd711f7eb9
 
          Assert.Equal(player.PlayerCombatState.MaxEnergy, player.PlayerCombatState.Energy);
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
-index f24d2f3ce60e10237bf7e5545e18ad7ab7f52901..5e26d495fe35c86de7466084ba7ad6afe8bd927b 100644
+index f24d2f3ce60e10237bf7e5545e18ad7ab7f52901..d721c93731bbb0c6ecc96cb9b6c472d6fa99b713 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
 +++ b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
-@@ -157,4 +157,191 @@ public sealed class HiveFidelityRound4Tests : IDisposable
+@@ -157,4 +157,244 @@ public sealed class HiveFidelityRound4Tests : IDisposable
      }
 
 +    [Fact]
@@ -828,6 +880,59 @@ index f24d2f3ce60e10237bf7e5545e18ad7ab7f52901..5e26d495fe35c86de7466084ba7ad6af
 +        Assert.Equal(before + 4, player.PotionSlots.Count);
 +        Assert.All(player.PotionSlots.Take(before), Assert.Null);
 +        Assert.All(player.PotionSlots.Skip(before), Assert.NotNull);
++    }
++
++    [Fact]
++    public async Task Reflections_ShatterTriggersBingBongOnEachAddition()
++    {
++        var (run, player) = CreateRun("shatter");
++        await RelicCmd.Obtain(ModelDb.Relic<BingBong>(), player);
++        int original = player.Deck.Cards.Count;
++        var ev = (EventModel)ModelDb.Event<Sts2Sim.Core.Models.Events.Reflections>().MutableClone();
++        ev.AssignOwner(player);
++        ev.BeginEvent(run);
++        await ev.ChooseOption(ev.CurrentOptions.Single(o => o.Key == "SHATTER"));
++
++        Assert.Equal(2, player.Deck.Cards.OfType<BadLuck>().Count());
++        Assert.Equal(3 * original + 2, player.Deck.Cards.Count);
++    }
++
++    [Fact]
++    public async Task LanternKey_NoCombatBadgesOnPreparedEvent()
++    {
++        var (run, player) = CreateRun("prepared");
++        Type[] relics = [typeof(LetterOpener), typeof(OrnamentalFan), typeof(Kunai),
++            typeof(Shuriken), typeof(BrilliantScarf), typeof(StoneCalendar), typeof(PaelsFlesh)];
++        foreach (Type type in relics)
++            await RelicCmd.Obtain((RelicModel)ModelDb.Get(type), player);
++        var room = new EventRoom(() => (EventModel)ModelDb.Event<Sts2Sim.Core.Models.Events.TheLanternKey>().MutableClone());
++        run.PushRoom(room);
++        await room.Enter(run);
++        Assert.NotNull(player.Creature.CombatState);
++        Assert.Contains(room.Event.CurrentOptions, o => o.Key == "KEEP_THE_KEY");
++        foreach (var relic in player.Relics.Where(r => relics.Contains(r.GetType())))
++            Assert.DoesNotContain(VisibleContentProjection.ForRelic(relic).Values,
++                value => value.Name == "DisplayAmount");
++    }
++
++    [Fact]
++    public void A10_EternalBaneOnlyTransformsOutsideTheDeck()
++    {
++        var run = new RunState("bane", new Overgrowth(), ascensionLevel: 10);
++        Player player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
++        run.AddPlayer(player);
++        var bane = Assert.Single(player.Deck.Cards.OfType<AscendersBane>());
++        Assert.False(bane.IsRemovable);
++        Assert.False(bane.IsTransformable);
++        Assert.False(bane.IsUpgradable);
++        player.ResetCombatState();
++        var copy = AddToHand<AscendersBane>(player);
++        Assert.False(copy.IsRemovable);
++        Assert.True(copy.IsTransformable);
++        Assert.True(copy.HasKeyword(CardKeyword.Ethereal));
++        Assert.False(copy.CanPlay(out _));
++        CardPileCmd.Remove(copy);
++        Assert.Null(copy.Pile);
 +    }
 +
 +    [Theory]

@@ -140,6 +140,10 @@ static class Catalog
                     modifiers |= Modifiers.GetValueOrDefault(model.GetType(), Modifier.All);
         }
 
+        // Their BlockVar describes power stacks, independent of card block modifiers.
+        private static ValueProp BlockProps(CardModel card) =>
+            card is PillarOfCreation or Shroud ? ValueProp.Unpowered : ValueProp.Move;
+
         public Face Read(CardModel card)
         {
             int id = Card[card.Id];
@@ -164,7 +168,7 @@ static class Catalog
                         var hero = card.Owner.Creature;
                         value = damage
                             ? Hook.ModifyDamage(state, null, hero, value, ValueProp.Move, card, null, out _)
-                            : Hook.ModifyBlock(state, hero, value, ValueProp.Move, card, null, out _);
+                            : Hook.ModifyBlock(state, hero, value, BlockProps(card), card, null, out _);
                         if (share) cache[input] = (int)value;
                     }
                 }
