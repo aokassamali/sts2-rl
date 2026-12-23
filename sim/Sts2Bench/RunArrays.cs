@@ -70,11 +70,8 @@ sealed class RunArrays(Layout layout, int n, FrameSizes size)
             {
                 switch (relic)
                 {
-                    case Kusarigama or Shuriken or OrnamentalFan or Kunai:
+                    case Kusarigama:
                         counters[row, i] = combat.AttackCardsPlayedThisTurn % 3;
-                        continue;
-                    case LetterOpener:
-                        counters[row, i] = combat.SkillCardsPlayedThisTurn % 3;
                         continue;
                     case Pocketwatch watch:
                         counters[row, i] = watch.CardsPlayedThisTurnSnapshot;

@@ -151,7 +151,7 @@ static class Catalog
             {
                 string key = keys[i];
                 decimal value = (decimal)CardFaceBaseValues.Get(card, key);
-                bool damage = key == "Damage" && card.Type == CardType.Attack;
+                bool damage = key == "Damage" && (card.Type == CardType.Attack || card is MadScience);
                 if (live != null && (damage || key == "Block") && card.CombatState is { } state)
                 {
                     var input = (id, cost, card.IsUpgraded, key, value);

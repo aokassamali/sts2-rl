@@ -367,7 +367,7 @@ def event_option(state, item):
 
 
 def asked(steps, i):
-    """The last acquired relic can itself be a gift from Neow's Bones."""
+    """Name the source of the selection, including gifts from Neow's Bones."""
     state = steps[i]["state"]
     if "hand" in state:
         return 0, None
@@ -384,6 +384,12 @@ def asked(steps, i):
                 break
     before = steps[i-1]["state"]["player"]["relics"]
     after = state["player"]["relics"]
+    # LordsParasol.PurchaseEverything ends with its own removal, after all
+    # other purchases. The last acquired shop relic may just be Bread.
+    if (state.get("room") == "Shop" and steps[i-1]["state"]["decision"] != "shop"
+            and i+1 < len(steps) and steps[i+1]["state"]["decision"] == "shop"
+            and any(r["id"] == "LORDS_PARASOL" for r in before)):
+        return key, "LORDS_PARASOL"
     return key, after[-1]["id"] if len(after) > len(before) else None
 
 

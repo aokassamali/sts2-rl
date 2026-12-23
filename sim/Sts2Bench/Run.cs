@@ -375,11 +375,14 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         return Task.FromResult(CustomEventDecisionPolicy.ChooseDefault(model));
     }
 
-    // Neow shows the relic's pickup text. The simulator only publishes its ID on the option.
-    private EventAmounts NeowOffer(string id, Action<CardModel> show)
+    // Each Ancient shows the relic's pickup text. The simulator only publishes its ID on the option.
+    private EventAmounts AncientOffer(string id, Action<CardModel> show)
     {
         switch (id)
         {
+            case "LOOMING_FRUIT": return new(MaxHp: 31);
+            case "SIGNET_RING": return new(Gold: 888);
+            case "SERE_TALON": return new(MaxHp: -9);
             case "GOLDEN_PEARL": return new(Gold: 150);
             case "CURSED_PEARL": show(ModelDb.Card<Greed>()); return new(Gold: 333);
             case "SILKEN_TRESS": return new(Gold: -player.Gold);
@@ -415,7 +418,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             if (option.OfferedContent is { } offer && model is AncientEventModel)
             {
                 relic = Catalog.Runs.Relic[new ModelId("RELIC", offer.ContentId)];
-                amounts = NeowOffer(offer.ContentId, Show);
+                amounts = AncientOffer(offer.ContentId, Show);
             }
             foreach (var value in shown.Values)
             {
@@ -434,18 +437,20 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
                     else amounts = value.Name switch
                     {
                         "Gold" or "SoloGold" or "JoinForcesGold" or "SmallChestGold" or "LargeChestGold"
-                            or "GoldenFyshGold" => amounts with { Gold = n },
+                            or "GoldenFyshGold" or "Prize1" or "Prize2" or "Prize3" => amounts with { Gold = n },
                         "Heal" or "ClamRollHeal" => amounts with { Hp = n },
                         "HpLoss" when model is DrowningBeacon => amounts with { MaxHp = -n },
-                        "HpLoss" or "RipHpLoss" or "Damage" or "SoloHp" => amounts with { Hp = -n },
-                        "MaxHp" or "CaviarMaxHp" => amounts with { MaxHp = n },
+                        "HpLoss" or "RipHpLoss" or "Damage" or "SoloHp"
+                            or "TakeTimeHpLoss" or "ExamineHpLoss" => amounts with { Hp = -n },
+                        "MaxHp" or "CaviarMaxHp" or "MaxHpGain" => amounts with { MaxHp = n },
                         "MaxHpLoss" => amounts with { MaxHp = -n },
                         _ => amounts
                     };
                 }
                 if (value.Kind != VisibleValueKind.ContentId || model is RanwidTheElder or StoneOfAllTime)
                     continue;
-                if (value.Name is "Card" or "CardId" or "Curse" or "CurseCardId" or "BirdCard" or "ToricCard")
+                if (value.Name is "Card" or "CardId" or "Curse" or "CurseCardId" or "BirdCard" or "ToricCard"
+                        or "Card1" or "Card2" or "ResistCurse" or "CurseTitle")
                     Show(model is SlipperyBridge bridge ? bridge.RandomCardToLose
                         : ModelDb.GetById<CardModel>(new ModelId("CARD", value.Value)));
                 if (value.Name is "Relic" or "RelicId" or "RandomRelic" or "ReceiveRelic")

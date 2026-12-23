@@ -18,6 +18,19 @@ def card(name, hand_index=-1):
 
 
 class CompareRunsTests(unittest.TestCase):
+    def test_parasol_asks_for_removal_after_buying_the_shop(self):
+        before = [dict(id="LORDS_PARASOL")]
+        after = before + [dict(id="PENDULUM"), dict(id="PETRIFIED_TOAD"), dict(id="BREAD")]
+        steps = [
+            dict(state=dict(decision="map_select", player=dict(relics=before))),
+            dict(state=dict(decision="card_select", room="Shop", player=dict(relics=after))),
+            dict(state=dict(decision="shop")),
+        ]
+        self.assertEqual(runs.asked(steps, 1), (0, "LORDS_PARASOL"))
+        steps[0]["state"]["decision"] = "shop"
+        after[-1]["id"] = "EMPTY_CAGE"
+        self.assertEqual(runs.asked(steps, 1), (0, "EMPTY_CAGE"))
+
     def test_button_uses_its_own_visible_amounts(self):
         state = dict(player=dict(gold=81))
         item = dict(description="Gain {Gold} Gold. Lose {HpLoss} HP.",

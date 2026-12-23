@@ -17,11 +17,11 @@ def random_move(obs, rng, row=0):
 @unittest.skipUnless(BENCH.is_file(), "Build Sts2Bench with bash scripts/setup_sim.sh")
 class FullRunTests(unittest.TestCase):
     def test_ascension_zero_frames(self):
-        # Raw frames from 22da50d, from reset through the winning move of each run.
+        # Raw frames from reset through the winning move of each run, before Ascension support.
         expected = {
             1: "3f9229d0335af3fc667c11ddd4359c3e70b78f81fd980b9e743d26bd6e23efe4",
             2: "db5ebba3e338af7a95872b5d1531112adb325f80af285e49aafd9dc511754c36",
-            3: "381a42b764e962c8ba0ded17b8a9e02320e070b16146a2b8bd41da920bf3d809",
+            3: "635b144db2abd1f3fcde3b321411a481d795a15dd49164db7917fb1121128683",
         }
         for acts, digest in expected.items():
             with self.subTest(acts=acts), RunSim([(0, 99999)], slots=1, acts=acts, ascension=0) as sim:
@@ -151,6 +151,47 @@ class FullRunTests(unittest.TestCase):
                         scores, value = net(obs)
                         self.assertTrue(torch.equal(scores.isfinite(), obs.moves[2]))
                         self.assertTrue(value.isfinite().all())
+
+    def test_later_event_buttons(self):
+        # (seed, decision, cards bundled with their option, amounts on the buttons)
+        screens = [
+            (2, 433, [], dict(gold=[35, 0], hp=[0, -5])),
+            (3, 393, [], dict(hp=[0, -5, -15])),
+            (5, 783, [("DEBT", 2)], {}),
+            (6, 290, [("ULTIMATE_STRIKE", 1), ("ULTIMATE_DEFEND", 2)], {}),
+            (9, 763, [("EXTERMINATE", 1), ("SQUASH", 2)], {}),
+            (9, 764, [("NORMALITY", 1)], {}),
+            (12, 995, [], dict(max_hp=[0, 31, 0])),
+            (37, 460, [], dict(max_hp=[0, -9, 0])),
+            (43, 560, [], dict(gold=[888, 0, 0])),
+            (66, 531, [], dict(hp=[0, -6], max_hp=[10, 0])),
+        ]
+        seeds = [(seed, 99999) for seed, *_ in screens]
+        with RunSim(seeds, slots=1, acts=3) as sim:
+            for seed, step, cards, amounts in screens:
+                with self.subTest(seed=seed, step=step):
+                    rng = random.Random(seed)
+                    obs = sim.reset()
+                    for _ in range(step):
+                        obs, _ = sim.step([random_move(obs, rng)])
+                    self.assertEqual(obs.run["choice"].item(), sim.run_vocab["choice"]["event"])
+                    self.assertEqual([(card, bundle) for card, bundle in
+                                      zip(obs.cards[0][0].tolist(), obs.run["bundle"][0].tolist()) if bundle],
+                                     [(sim.card_vocab["card"]["CARD." + name], n) for name, n in cards])
+                    for field, values in amounts.items():
+                        self.assertEqual(obs.run["option_" + field][0, :len(values)].tolist(), values)
+
+    def test_weak_modifies_mad_science_damage_even_on_a_skill(self):
+        with RunSim([(122, 99999)], slots=1, acts=3) as sim:
+            rng = random.Random(122)
+            obs = sim.reset()
+            for _ in range(1358):
+                obs, _ = sim.step([random_move(obs, rng)])
+            cards, types, _, _, effects, amounts = obs.cards
+            self.assertEqual(cards[0, 2], sim.card_vocab["card"]["CARD.MAD_SCIENCE"])
+            self.assertEqual(types[0, 2], sim.card_vocab["type"]["Skill"])
+            damage = effects[0, 2] == sim.card_vocab["effect"]["damage"]
+            self.assertEqual(amounts[0, 2, damage].item(), 9)
 
     def test_large_piles_potion_belt_loss_and_cutoff(self):
         seeds = (2, 22, 443)

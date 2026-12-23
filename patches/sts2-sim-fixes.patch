@@ -1,27 +1,199 @@
 # regent-04 adapted from https://github.com/hmty-CHEN/AlphaDefect-Public/tree/e7b9e721301563f6058285f637e0052b7708c17e/game-v0.111.0/engine/Sts2SimServe/patches
 # Copyright (c) 2026 Qiyue Chen, MIT. See sim/RunObserver/LICENSE-AlphaDefect.
 
+diff --git a/src/Sts2Sim.Core/Combat/StateDescription/CombatPrivateStateRegistry.cs b/src/Sts2Sim.Core/Combat/StateDescription/CombatPrivateStateRegistry.cs
+index f39395073f2e3076bbe4ae09e936074bad79b437..1d27329f139321d7dfcdbba67e423397ea1fa21f 100644
+--- a/src/Sts2Sim.Core/Combat/StateDescription/CombatPrivateStateRegistry.cs
++++ b/src/Sts2Sim.Core/Combat/StateDescription/CombatPrivateStateRegistry.cs
+@@ -67,5 +67,5 @@ internal static class CombatPrivateStateRegistry
+         "Maul._damage", "Maul._increase", "Maul._extraDamageFromMaulPlays",
+         "Whistle._damage",
+-        "Bombardment._hasReplayed", "Dowsing._unknownRoomsEntered",
++        "Dowsing._unknownRoomsEntered",
+         "SpoilsMap.<SpoilsActIndex>k__BackingField", "SpoilsMap.<SpoilsCoord>k__BackingField",
+         "Guilty._combatsCompleted", "TheHunt._pendingCardRewards", "ThrummingHatchet._playedOnTurnNumber",
+diff --git a/src/Sts2Sim.Core/Commands/PotionCmd.cs b/src/Sts2Sim.Core/Commands/PotionCmd.cs
+index 768347af95195d6140db9c612cdbe81fb2fcfd5e..7056878f1d950af70e7d635d673606a8a88cf778 100644
+--- a/src/Sts2Sim.Core/Commands/PotionCmd.cs
++++ b/src/Sts2Sim.Core/Commands/PotionCmd.cs
+@@ -42,5 +42,5 @@ public static class PotionCmd
+     /// <summary>All gameplay potion acquisition routes through this gate; trusted setup/restore may
+     /// still use <see cref="Player.AddPotionInternal"/> directly. History/UI remain omitted (#170).</summary>
+-    public static async Task<bool> TryToProcure(PotionModel potion, Player player)
++    public static async Task<bool> TryToProcure(PotionModel potion, Player player, int? slot = null)
+     {
+         ArgumentNullException.ThrowIfNull(potion);
+@@ -57,10 +57,10 @@ public static class PotionCmd
+             throw new InvalidOperationException("Potion is already in a slot.");
+         }
+-        if (!player.PotionSlots.Contains(null))
++        if (slot is int i ? player.PotionSlots[i] is not null : !player.PotionSlots.Contains(null))
+         {
+             return false;
+         }
+
+-        player.AddPotionInternal(potion);
++        player.AddPotionInternal(potion, slot);
+         (player.Creature.CombatState as CombatState)?.PredictionSink?.PotionProcured(player, potion);
+         await Hook.AfterPotionProcured(player.RunState, player.Creature.CombatState, potion);
+diff --git a/src/Sts2Sim.Core/Commands/RelicCmd.cs b/src/Sts2Sim.Core/Commands/RelicCmd.cs
+index 00a665e370979e4c657c47eb06eb2e3a8690bf71..08030985056922fa3c704a798f9d43f53e448d9f 100644
+--- a/src/Sts2Sim.Core/Commands/RelicCmd.cs
++++ b/src/Sts2Sim.Core/Commands/RelicCmd.cs
+@@ -2,4 +2,6 @@ using Sts2Sim.Core.Entities.Players;
+ using Sts2Sim.Core.Models;
+ using Sts2Sim.Core.Factories;
++using Sts2Sim.Core.Rewards;
++using Sts2Sim.Core.Rooms;
+
+ namespace Sts2Sim.Core.Commands;
+@@ -26,4 +28,13 @@ public static class RelicCmd
+         relic.AssignOwner(player);
+         player.AddRelicInternal(relic);
++        if (player.RunState.CurrentRoom is CombatRoom room)
++        {
++            foreach (var rewards in room.GeneratedRewards.Where(set => set.Card.Player == player))
++            {
++                rewards.Card.OnRelicObtained(relic);
++                foreach (var extra in rewards.ExtraRewards.OfType<CardReward>())
++                    extra.OnRelicObtained(relic);
++            }
++        }
+         RemoveObtainedRelicFromBags(player, relic);
+         await relic.AfterObtained();
+diff --git a/src/Sts2Sim.Core/Entities/Players/Player.cs b/src/Sts2Sim.Core/Entities/Players/Player.cs
+index 4a8be20e3b735ff67b2cbea33f2b18da9e5c2214..e190f2581063ef1d825ba30918a2d96edf105a56 100644
+--- a/src/Sts2Sim.Core/Entities/Players/Player.cs
++++ b/src/Sts2Sim.Core/Entities/Players/Player.cs
+@@ -209,5 +209,5 @@ public sealed class Player
+     public void IncrementCardRemovalsUsed() => CardRemovalsUsed++;
+
+-    public PotionModel AddPotionInternal(PotionModel potion)
++    public PotionModel AddPotionInternal(PotionModel potion, int? slot = null)
+     {
+         if (_potionSlots.Contains(potion))
+@@ -216,6 +216,6 @@ public sealed class Player
+         }
+
+-        int emptyIndex = _potionSlots.IndexOf(null);
+-        if (emptyIndex < 0)
++        int emptyIndex = slot ?? _potionSlots.IndexOf(null);
++        if (emptyIndex < 0 || _potionSlots[emptyIndex] is not null)
+         {
+             throw new InvalidOperationException("No empty potion slot available.");
+diff --git a/src/Sts2Sim.Core/Models/CardModel.cs b/src/Sts2Sim.Core/Models/CardModel.cs
+index 67f9ceff1841f03529324d1ac395ade0b5ff6775..32956181aedd150533d6647fb0bbfedd25930770 100644
+--- a/src/Sts2Sim.Core/Models/CardModel.cs
++++ b/src/Sts2Sim.Core/Models/CardModel.cs
+@@ -101,5 +101,7 @@ public abstract class CardModel : AbstractModel, ICombatStateDescriptionContribu
+         hookModified = false;
+         int resolvedCost = ResolveLocalEnergyCost();
+-        if (IsXEnergyCost)
++        // CardEnergyCost.GetWithModifiers reads CardModel.CombatState, which is
++        // null on a deck card or a generated candidate before it enters a pile.
++        if (IsXEnergyCost || Pile is null || Pile.Type == PileType.Deck)
+             return resolvedCost;
+
+@@ -648,5 +650,19 @@ public abstract class CardModel : AbstractModel, ICombatStateDescriptionContribu
+     {
+         AssertMutable();
++        int previous = Math.Max(0, CanonicalEnergyCost - _energyCostUpgradeDelta);
+         _energyCostUpgradeDelta += amount;
++        int cost = Math.Max(0, CanonicalEnergyCost - _energyCostUpgradeDelta);
++        if (cost >= previous || _localEnergyModifiers.Count == 0) return;
++
++        // CardEnergyCost.UpgradeBy also caps absolute rolls (e.g. Snecko Eye).
++        for (int i = 0; i < _localEnergyModifiers.Count; i++)
++        {
++            var modifier = _localEnergyModifiers[i];
++            if (modifier.IsAbsolute && modifier.Amount > cost)
++                _localEnergyModifiers[i] = modifier with { Amount = cost };
++        }
++        if (TemporaryCostOverrideThisTurn > cost) TemporaryCostOverrideThisTurn = cost;
++        if (TemporaryCostOverrideThisTurnOrUntilPlayed > cost) TemporaryCostOverrideThisTurnOrUntilPlayed = cost;
++        if (TemporaryCostOverrideThisCombat > cost) TemporaryCostOverrideThisCombat = cost;
+     }
+
 diff --git a/src/Sts2Sim.Core/Models/Cards/Abundance.cs b/src/Sts2Sim.Core/Models/Cards/Abundance.cs
-index 4a27ff74b144f736610f4ebd7efdcd27cc4eec8d..064fad9a0e41cc87d1ed322339b4092ff1ca4e43 100644
+index 4a27ff74b144f736610f4ebd7efdcd27cc4eec8d..a88879e6e7402cfae6c741491aeea6f0d2fce142 100644
 --- a/src/Sts2Sim.Core/Models/Cards/Abundance.cs
 +++ b/src/Sts2Sim.Core/Models/Cards/Abundance.cs
 @@ -6,5 +6,5 @@ namespace Sts2Sim.Core.Models.Cards;
- 
+
  /// <summary>
 -/// Deviation #155: the simulator deterministically chooses candidate zero.
-+/// Offer the upgraded powers with an optional skip (#155).
++/// Native OnPlay passes canSkip: false to FromChooseACardScreen.
  /// Candidate generation follows the native character pool and full-pool shuffle.
  /// </summary>
 @@ -38,7 +38,7 @@ public sealed class Abundance : CardModel
          }
- 
+
 -        CardModel? chosen = _generatedCandidates.FirstOrDefault();
 +        CardModel? chosen = (await CardSelectCmd.SelectCardsAsync(
-+            CombatState!, Owner, _generatedCandidates, 0, 1, this, cancelable: true)).FirstOrDefault();
++            CombatState!, Owner, _generatedCandidates, 1, 1, this)).FirstOrDefault();
          if (chosen is null) return;
 -        chosen.AssignOwner(Owner);
          chosen.SetToFreeThisTurn();     // 原版 SetToFreeThisTurn：本回合内或打出一次之前免费（打出后恢复原价）
          await CardPileCmd.Generate(CombatState!, chosen, PileType.Hand);
+diff --git a/src/Sts2Sim.Core/Models/Cards/Bombardment.cs b/src/Sts2Sim.Core/Models/Cards/Bombardment.cs
+index f4eb536c405dc28bda3bad182ba97b02d53d1cd7..c4c5538ae8e7d0b5b235669ccf2750c446424623 100644
+--- a/src/Sts2Sim.Core/Models/Cards/Bombardment.cs
++++ b/src/Sts2Sim.Core/Models/Cards/Bombardment.cs
+@@ -1,11 +1,9 @@
+ using Sts2Sim.Core.Commands;
+ using Sts2Sim.Core.Entities.Cards;
++using Sts2Sim.Core.Entities.Players;
+
+ namespace Sts2Sim.Core.Models.Cards;
+
+-/// <summary>Exhaust,18伤害;耗尽后自动回放一次。逐字移植核心行为（<c>MegaCrit.Sts2.Core.Models.Cards.Bombardment</c>），
+-/// 偏离 #103：真实源码用"自动出牌阶段"hook，在这张卡真正落进耗尽堆之后再触发一次新的出牌流程；本项目没有
+-/// 这套阶段划分,直接在同一次 OnPlay 内用一个"是否已回放过"标记再结算一次伤害,效果上等价于"打一次顶两次伤害"，
+-/// 但不会像真实游戏那样产生第二个独立的 CardPlay/出牌历史记录。</summary>
++/// <summary>Native AfterAutoPrePlayPhaseEnteredEarly autoplays this card from Exhaust each turn.</summary>
+ public sealed class Bombardment : CardModel, ICardDamageVariableProvider
+ {
+@@ -17,5 +15,4 @@ public sealed class Bombardment : CardModel, ICardDamageVariableProvider
+
+     private decimal _damage = 18m;
+-    private bool _hasReplayed;
+
+     public override CardType Type => CardType.Attack;
+@@ -33,18 +30,11 @@ public sealed class Bombardment : CardModel, ICardDamageVariableProvider
+         ArgumentNullException.ThrowIfNull(cardPlay.Target);
+         await DamageCmd.Attack(_damage).FromCard(this, cardPlay).Targeting(cardPlay.Target).Execute();
+-        if (!_hasReplayed)
+-        {
+-            _hasReplayed = true;
+-            await DamageCmd.Attack(_damage).FromCard(this, cardPlay).Targeting(cardPlay.Target).Execute();
+-        }
+     }
+
+-    protected override void OnUpgrade() => _damage += 6m;
++    public override Task AfterAutoPrePlayPhaseEnteredEarly(Player player) =>
++        player == Owner && Pile?.Type == PileType.Exhaust
++            ? AutoPlayCmd.FromCards(CombatState!, player, [this])
++            : Task.CompletedTask;
+
+-    internal override void AppendCombatStateDescription(
+-        ref global::Sts2Sim.Core.Combat.StateDescription.CombatStateDescriptionBuilder builder,
+-        global::Sts2Sim.Core.Combat.StateDescription.CombatStateDescriptionContext context)
+-    {
+-        builder.Append(_hasReplayed);
+-    }
++    protected override void OnUpgrade() => _damage += 6m;
+ }
+diff --git a/src/Sts2Sim.Core/Models/Cards/CardFaceBaseValues.cs b/src/Sts2Sim.Core/Models/Cards/CardFaceBaseValues.cs
+index 92f545d452acc9c2775781c9c8ea7f363d12f8a9..ca208b1d8bbd2ab11c3a21518272934bc25fa304 100644
+--- a/src/Sts2Sim.Core/Models/Cards/CardFaceBaseValues.cs
++++ b/src/Sts2Sim.Core/Models/Cards/CardFaceBaseValues.cs
+@@ -354,4 +354,6 @@ public static class CardFaceBaseValues
+         int index = key switch { "Damage" => 0, "Block" => 1, "Cards" => 2, "Energy" => 3, "Stars" => 4,
+             _ => throw new ArgumentOutOfRangeException(nameof(key)) };
++        // Wither.FakeUpgrade changes DamageVar directly, without an upgrade level.
++        if (card is Wither wither && key == "Damage") return wither.TurnEndDamage;
+         if (card is ICardChoiceBaseValueProvider { CardChoiceBaseValues: { } declared })
+             return declared.GetBaseValue(key);
 diff --git a/src/Sts2Sim.Core/Models/Cards/Cascade.cs b/src/Sts2Sim.Core/Models/Cards/Cascade.cs
 index 3ef843b27fb18b377693d7caba4088e05c8c98ed..16be7598d55d09394b61f276de5a790cbd1e0137 100644
 --- a/src/Sts2Sim.Core/Models/Cards/Cascade.cs
@@ -32,7 +204,7 @@ index 3ef843b27fb18b377693d7caba4088e05c8c98ed..16be7598d55d09394b61f276de5a790c
 -    protected override int CanonicalEnergyCost => -1;
 +    protected override int CanonicalEnergyCost => 0;
      protected override bool IsXEnergyCost => true;
- 
+
 diff --git a/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs b/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs
 index 3564169de5a1ac7735aa17b25b866b2dbb3f0939..3c9d4a925a4e3fe391eea1893cb27d69111da53a 100644
 --- a/src/Sts2Sim.Core/Models/Cards/Catastrophe.cs
@@ -154,17 +326,125 @@ index b1cd8043e23c37e564e1bff2f7ad97438e9180e2..17884e0e4219e35ea371181ecd05546a
 +        await DamageCmd.Attack(12m).WithHitCount(hits).FromCard(this, cardPlay).Targeting(cardPlay.Target).Execute();
          if (Rider == MadScienceRider.Sapping)
          {
+diff --git a/src/Sts2Sim.Core/Models/Cards/MinionStrike.cs b/src/Sts2Sim.Core/Models/Cards/MinionStrike.cs
+index cadd083467c7c5fbfd6642369613513d79eb2687..13d92582975fe7507418681216078004e9dfdb4a 100644
+--- a/src/Sts2Sim.Core/Models/Cards/MinionStrike.cs
++++ b/src/Sts2Sim.Core/Models/Cards/MinionStrike.cs
+@@ -24,4 +24,6 @@ public sealed class MinionStrike : CardModel, ICardDamageVariableProvider
+     protected override int CanonicalEnergyCost => 0;
+
++    protected override IReadOnlyCollection<CardTag> CanonicalTags => [CardTag.Strike, CardTag.Minion];
++
+     protected override IReadOnlyCollection<CardKeyword> CanonicalKeywords => new[] { CardKeyword.Exhaust };
+
 diff --git a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs b/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
 index 4e1302f4a506d941a0d046c6b8bf247b89b29fd9..c8c300644223aaaa94b2aa2e38f59c6103810524 100644
 --- a/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
 +++ b/src/Sts2Sim.Core/Models/Cards/SeekerStrike.cs
 @@ -27,4 +27,6 @@ public sealed class SeekerStrike : CardModel, ICardDamageVariableProvider
      public override bool IsColorless => true;
- 
+
 +    protected override IReadOnlyCollection<CardTag> CanonicalTags => [CardTag.Strike];
 +
      protected override int CanonicalEnergyCost => 1;
- 
+
+diff --git a/src/Sts2Sim.Core/Models/Events/EndlessConveyor.cs b/src/Sts2Sim.Core/Models/Events/EndlessConveyor.cs
+index c236cba4cb5cc1a51b080172b520e72a9f984911..89108ae5054e7e72ece3925ffff626fed0c13e43 100644
+--- a/src/Sts2Sim.Core/Models/Events/EndlessConveyor.cs
++++ b/src/Sts2Sim.Core/Models/Events/EndlessConveyor.cs
+@@ -90,11 +90,5 @@ public sealed class EndlessConveyor : EventModel
+                 break;
+             case "JELLY_LIVER":
+-                CardModel? transform = (await CardSelectCmd.SelectCardsAsync(
+-                    RunState,
+-                    Owner,
+-                    Owner.Deck.Cards.Where(card => card.IsTransformable),
+-                    1,
+-                    1,
+-                    this)).FirstOrDefault();
++                CardModel? transform = (await CardSelectCmd.FromDeckForTransformation(Owner, 1, this)).FirstOrDefault();
+                 if (transform is not null) await CardCmd.TransformToRandom(transform, Rng, RunState);
+                 break;
+diff --git a/src/Sts2Sim.Core/Models/Events/Symbiote.cs b/src/Sts2Sim.Core/Models/Events/Symbiote.cs
+index 67775a195dc9bd9278e592699947d698c69d1816..47353e1770f5b4042587e9bc152d6e5d1f0f5c17 100644
+--- a/src/Sts2Sim.Core/Models/Events/Symbiote.cs
++++ b/src/Sts2Sim.Core/Models/Events/Symbiote.cs
+@@ -34,6 +34,5 @@ public sealed class Symbiote : EventModel
+     private async Task KillWithFire()
+     {
+-        foreach (var card in await CardSelectCmd.SelectCardsAsync(RunState, Owner,
+-                     Owner.Deck.Cards.Where(c => c.IsTransformable), 1, 1, this))
++        foreach (var card in await CardSelectCmd.FromDeckForTransformation(Owner, 1, this))
+             await CardCmd.TransformToRandom(card, Rng, RunState);
+         Finish();
+diff --git a/src/Sts2Sim.Core/Models/Events/Trial.cs b/src/Sts2Sim.Core/Models/Events/Trial.cs
+index cf8f44770703075bb789c832b94db729aaca4d04..03847f0ffa28fd7635596369076a1b17d15650bb 100644
+--- a/src/Sts2Sim.Core/Models/Events/Trial.cs
++++ b/src/Sts2Sim.Core/Models/Events/Trial.cs
+@@ -120,11 +120,5 @@ public sealed class Trial : EventModel
+     {
+         await AddCurseAsync<Doubt>();
+-        IReadOnlyList<CardModel> selected = await CardSelectCmd.SelectCardsAsync(
+-            RunState,
+-            Owner,
+-            Owner.Deck.Cards.Where(card => card.IsTransformable),
+-            2,
+-            2,
+-            this);
++        IReadOnlyList<CardModel> selected = await CardSelectCmd.FromDeckForTransformation(Owner, 2, this);
+         foreach (CardModel card in selected)
+         {
+diff --git a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV1.cs b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV1.cs
+index 507b48e16d00325e425e08ab693d8876fcbf7c78..5f66c52e782e8b8db2690d877e5219f74395842a 100644
+--- a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV1.cs
++++ b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV1.cs
+@@ -6,5 +6,4 @@ using Sts2Sim.Core.Entities.Creatures;
+ using Sts2Sim.Core.Models.Powers;
+ using Sts2Sim.Core.MonsterMoves;
+-using Sts2Sim.Core.MonsterMoves.Intents;
+
+ public sealed class BattleFriendV1 : MonsterModel
+@@ -29,5 +28,5 @@ public sealed class BattleFriendV1 : MonsterModel
+     protected override MonsterMoveStateMachine GenerateMoveStateMachine()
+     {
+-        var idle = new MoveState("IDLE", _ => Task.CompletedTask, new StunIntent());
++        var idle = new MoveState("IDLE", _ => Task.CompletedTask);
+         idle.FollowUpState = idle;
+         return new MonsterMoveStateMachine([idle], idle);
+diff --git a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV2.cs b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV2.cs
+index b3b71f51315cb969e8a69dcf38437f35d1273eda..ce66bff31c45b4e4d20c3c69c29622bf4f2bcff8 100644
+--- a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV2.cs
++++ b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV2.cs
+@@ -6,5 +6,4 @@ using Sts2Sim.Core.Entities.Creatures;
+ using Sts2Sim.Core.Models.Powers;
+ using Sts2Sim.Core.MonsterMoves;
+-using Sts2Sim.Core.MonsterMoves.Intents;
+
+ public sealed class BattleFriendV2 : MonsterModel
+@@ -29,5 +28,5 @@ public sealed class BattleFriendV2 : MonsterModel
+     protected override MonsterMoveStateMachine GenerateMoveStateMachine()
+     {
+-        var idle = new MoveState("IDLE", _ => Task.CompletedTask, new StunIntent());
++        var idle = new MoveState("IDLE", _ => Task.CompletedTask);
+         idle.FollowUpState = idle;
+         return new MonsterMoveStateMachine([idle], idle);
+diff --git a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV3.cs b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV3.cs
+index dc8179c92e54954e538f85fdff07ed8cffbcc4dd..518d5fe2e80eb6980aae3fde402f9789678d9bc7 100644
+--- a/src/Sts2Sim.Core/Models/Monsters/BattleFriendV3.cs
++++ b/src/Sts2Sim.Core/Models/Monsters/BattleFriendV3.cs
+@@ -6,5 +6,4 @@ using Sts2Sim.Core.Entities.Creatures;
+ using Sts2Sim.Core.Models.Powers;
+ using Sts2Sim.Core.MonsterMoves;
+-using Sts2Sim.Core.MonsterMoves.Intents;
+
+ public sealed class BattleFriendV3 : MonsterModel
+@@ -29,5 +28,5 @@ public sealed class BattleFriendV3 : MonsterModel
+     protected override MonsterMoveStateMachine GenerateMoveStateMachine()
+     {
+-        var idle = new MoveState("IDLE", _ => Task.CompletedTask, new StunIntent());
++        var idle = new MoveState("IDLE", _ => Task.CompletedTask);
+         idle.FollowUpState = idle;
+         return new MonsterMoveStateMachine([idle], idle);
 diff --git a/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs b/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs
 index d8fc4acc02f0cfcde386b7f7e2c8f38c920f8f98..990fef15c979e11472d6d525edfb80be8846394b 100644
 --- a/src/Sts2Sim.Core/Models/Powers/GigantificationPower.cs
@@ -190,20 +470,154 @@ index d8fc4acc02f0cfcde386b7f7e2c8f38c920f8f98..990fef15c979e11472d6d525edfb80be
 +        (_claimedCommand is null || ReferenceEquals(cardSource, _claimedCard))
              ? 3m
              : 1m;
+diff --git a/src/Sts2Sim.Core/Models/Powers/SandpitPower.cs b/src/Sts2Sim.Core/Models/Powers/SandpitPower.cs
+index 8c7ebde31ae47c466f68692f0029cb27eb44d20d..a8405aa3f3ee6d9c1fd9c508717587ebd893e1da 100644
+--- a/src/Sts2Sim.Core/Models/Powers/SandpitPower.cs
++++ b/src/Sts2Sim.Core/Models/Powers/SandpitPower.cs
+@@ -24,5 +24,6 @@ public sealed class SandpitPower : PowerModel
+         if (!oldOwner.IsDead && Target is { IsDead: false })
+         {
+-            await CreatureCmd.Kill(Target);
++            // SandpitPower.AfterRemoved calls Kill(target, force: true).
++            await CreatureCmd.KillUnpreventably(oldOwner.CombatState!.RunState, Target);
+         }
+     }
+diff --git a/src/Sts2Sim.Core/Models/Relics/AlchemicalCoffer.cs b/src/Sts2Sim.Core/Models/Relics/AlchemicalCoffer.cs
+index 268351772b4dc8cd7b5cf73d39d9be5f960cb450..16d3e1a82daa8d444475299301034d571cefd8d6 100644
+--- a/src/Sts2Sim.Core/Models/Relics/AlchemicalCoffer.cs
++++ b/src/Sts2Sim.Core/Models/Relics/AlchemicalCoffer.cs
+@@ -11,4 +11,6 @@ public sealed class AlchemicalCoffer : RelicModel
+     public override async Task AfterObtained()
+     {
++        // Native AfterObtained reserves the four new slots even with gaps in the belt.
++        int first = Owner.PotionSlots.Count;
+         Owner.GrowPotionSlots(4);
+         var generatedIds = new HashSet<ModelId>();
+@@ -21,5 +23,5 @@ public sealed class AlchemicalCoffer : RelicModel
+             {
+                 generatedIds.Add(potion.Id);
+-                await PotionCmd.TryToProcure(potion, Owner);
++                await PotionCmd.TryToProcure(potion, Owner, first + i);
+             }
+         }
+diff --git a/src/Sts2Sim.Core/Models/Relics/BrilliantScarf.cs b/src/Sts2Sim.Core/Models/Relics/BrilliantScarf.cs
+index 4a23e9a297902bdad01e6b8c7bf7eb3bf5e1f92e..1eb51c8c939da747e5c1af4af5fffa8f8f646f06 100644
+--- a/src/Sts2Sim.Core/Models/Relics/BrilliantScarf.cs
++++ b/src/Sts2Sim.Core/Models/Relics/BrilliantScarf.cs
+@@ -8,8 +8,11 @@ public sealed class BrilliantScarf : RelicModel
+     private int _cardsPlayed;
+     public override RelicRarity Rarity => RelicRarity.Ancient;
++    private bool ShouldModifyCost(CardModel card) =>
++        card.Owner == Owner && _cardsPlayed == 4 && card.Pile?.Type is PileType.Hand or PileType.Play;
++
+     public override bool TryModifyEnergyCostInCombatLate(CardModel card, decimal originalCost, out decimal modifiedCost)
+     {
+         modifiedCost = originalCost;
+-        if (card.Owner == Owner && _cardsPlayed == 4) { modifiedCost = 0m; return true; }
++        if (ShouldModifyCost(card)) { modifiedCost = 0m; return true; }
+         return false;
+     }
+@@ -17,5 +20,5 @@ public sealed class BrilliantScarf : RelicModel
+     {
+         modifiedCost = originalCost;
+-        if (card.Owner == Owner && _cardsPlayed == 4) { modifiedCost = 0m; return true; }
++        if (ShouldModifyCost(card)) { modifiedCost = 0m; return true; }
+         return false;
+     }
+diff --git a/src/Sts2Sim.Core/Models/Relics/LavaRock.cs b/src/Sts2Sim.Core/Models/Relics/LavaRock.cs
+index 126ff6959ed13b5a0066911b5c990f2c485547b0..be8ad72e6c816f45b14a9659011489f1bbb0084f 100644
+--- a/src/Sts2Sim.Core/Models/Relics/LavaRock.cs
++++ b/src/Sts2Sim.Core/Models/Relics/LavaRock.cs
+@@ -13,5 +13,5 @@ public sealed class LavaRock : RelicModel
+     public bool HasTriggered { get; private set; }
+
+-    public override bool IsUsedUp => HasTriggered;
++    // The game disables the icon after triggering, but inherits IsUsedUp = false.
+
+     public override void ModifyRewards(Player player, List<Reward> rewards, RoomType roomType)
+diff --git a/src/Sts2Sim.Core/Models/Relics/PaelsEye.cs b/src/Sts2Sim.Core/Models/Relics/PaelsEye.cs
+index 393bac7f01b1202a20ef92cacd7462261b96786a..5eb54685f5df70827e0e19ea703d99715173f452 100644
+--- a/src/Sts2Sim.Core/Models/Relics/PaelsEye.cs
++++ b/src/Sts2Sim.Core/Models/Relics/PaelsEye.cs
+@@ -38,5 +38,7 @@ public sealed class PaelsEye : RelicModel
+             side == CombatSide.Player &&
+             participants.Contains(Owner.Creature) &&
+-            Owner.PlayerCombatState?.ManualCardsPlayedThisTurn == 0;
++            Owner.PlayerCombatState is { ManualCardsPlayedThisTurn: 0 } combat &&
++            // Native AnyCardsPlayedThisTurn counts the Earring's first turn even if it played nothing.
++            !(combat.TurnNumber == 1 && Owner.Relics.Any(r => r is WhisperingEarring));
+         if (!_eligibleForExtraTurn)
+         {
+diff --git a/src/Sts2Sim.Core/Models/Relics/PaelsTears.cs b/src/Sts2Sim.Core/Models/Relics/PaelsTears.cs
+index c481d49c52c64b7a0f2a4ca28991e3650ac24bfb..73ee2dc72bb85b7f2546c6068a69d353ea74941d 100644
+--- a/src/Sts2Sim.Core/Models/Relics/PaelsTears.cs
++++ b/src/Sts2Sim.Core/Models/Relics/PaelsTears.cs
+@@ -1,5 +1,4 @@
+ using Sts2Sim.Core.Combat;
+ using Sts2Sim.Core.Entities.Creatures;
+-using Sts2Sim.Core.Entities.Players;
+ using Sts2Sim.Core.Entities.Relics;
+
+@@ -16,7 +15,9 @@ public sealed class PaelsTears : RelicModel
+         return Task.CompletedTask;
+     }
+-    public override Task AfterEnergyReset(Player player)
++    // After the opening draw, including any selections triggered by Hellraiser.
++    public override Task AfterSideTurnStart(CombatSide side, IReadOnlyList<Creature> participants)
+     {
+-        if (player == Owner && _gainNextTurn) player.PlayerCombatState!.GainEnergy(2m);
++        if (_gainNextTurn && participants.Contains(Owner.Creature))
++            Owner.PlayerCombatState!.GainEnergy(2m);
+         return Task.CompletedTask;
+     }
+diff --git a/src/Sts2Sim.Core/Rewards/CardReward.cs b/src/Sts2Sim.Core/Rewards/CardReward.cs
+index 7a5912d1464ec61f3fa483ad0a18117a508c856c..8195e395e86918372a0acc17d7c7aa24863b9bc3 100644
+--- a/src/Sts2Sim.Core/Rewards/CardReward.cs
++++ b/src/Sts2Sim.Core/Rewards/CardReward.cs
+@@ -140,4 +140,29 @@ public sealed class CardReward : Reward
+     }
+
++    // Native CardReward.OnRelicObtained applies just the new relic's two
++    // option passes to the pending cards. Re-populating would reroll them.
++    internal void OnRelicObtained(RelicModel relic)
++    {
++        if (IsResolved || !_isPopulated) return;
++        var creation = _creationOptions ?? new CardCreationOptions([Player.Character.CardPool],
++            _explicitOptions is null ? CardCreationSource.Encounter : CardCreationSource.Other, _oddsType)
++            .WithFlags(CardCreationFlags.IsCardReward);
++        if (_creationOptions is null && _explicitOptions is null && _isFromCombat)
++            creation.WithFlags(CardCreationFlags.IsFromCombat);
++        var cards = Options.ToList();
++        bool changed = relic.TryModifyCardRewardOptions(Player, cards, creation);
++        for (int i = 0; i < cards.Count; i++)
++        {
++            var replacement = relic.TryModifyCardRewardOptionLate(Player.RunState, Player, cards[i], creation);
++            if (replacement is null) continue;
++            changed = true;
++            cards[i] = replacement;
++        }
++        changed |= relic.TryModifyCardRewardOptionsLate(Player, cards, creation);
++        if (!changed) return;
++        Options = cards.AsReadOnly();
++        relic.AfterModifyingCardRewardOptions(Player.RunState, Player, Options);
++    }
++
+     public Task SelectOption(CardModel chosen) => Resolve(chosen, () =>
+     {
 diff --git a/src/Sts2Sim.Core/Rooms/MerchantRoom.cs b/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
 index 040a9b73914e7ce595fe89ee0fe6bb587cef3238..3cadaf9fd51f8b7b06a7eaf27a343f914418ac62 100644
 --- a/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
 +++ b/src/Sts2Sim.Core/Rooms/MerchantRoom.cs
 @@ -222,6 +222,6 @@ public sealed class MerchantRoom : AbstractRoom
              int price = ignoreCost ? 0 : entry.Price;
- 
+
 -            await RelicCmd.Obtain(entry.Relic, player);
              await PlayerCmd.LoseGold(price, player);
 +            await RelicCmd.Obtain(entry.Relic, player);
              entry.MarkPurchased();
              RefillIfNeeded(entry, player, inventory);
 @@ -300,7 +300,7 @@ public sealed class MerchantRoom : AbstractRoom
- 
+
              int price = ignoreCost ? 0 : entry.Price;
 +            await PlayerCmd.LoseGold(price, player);
              await CardPileCmd.RemoveFromDeck(player, cardToRemove);
@@ -211,43 +625,82 @@ index 040a9b73914e7ce595fe89ee0fe6bb587cef3238..3cadaf9fd51f8b7b06a7eaf27a343f91
 -            await PlayerCmd.LoseGold(price, player);
              entry.MarkPurchased();
              await Hook.AfterItemPurchased(player.RunState, player, entry, price);
+diff --git a/src/Sts2Sim.Core/Runs/Transplant/TransplantFieldRegistry.cs b/src/Sts2Sim.Core/Runs/Transplant/TransplantFieldRegistry.cs
+index 48215e377ddc87b8098c4d8118476be4a87fe3ef..ac00484bfde2e8960c72a05bc76dbb8580e186ee 100644
+--- a/src/Sts2Sim.Core/Runs/Transplant/TransplantFieldRegistry.cs
++++ b/src/Sts2Sim.Core/Runs/Transplant/TransplantFieldRegistry.cs
+@@ -57,5 +57,4 @@ public static class TransplantFieldRegistry
+         "HistoryCourse._lastAttack", "HistoryCourse._lastAttackTurn",
+         "TheHunt._pendingCardRewards", "Abundance._generatedCandidates",
+-        "Bombardment._hasReplayed",
+         "BeatingRemnant._hpLostThisTurn", "BrilliantScarf._cardsPlayed",
+         "FakeOrichalcum._shouldTrigger", "Orichalcum._shouldTrigger",
+diff --git a/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs b/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
+index b6d867031ba305ec66c98f06bb05b34bf45f0531..efa3b186b31350ad861d3709fb5a4b038d496fe1 100644
+--- a/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
++++ b/src/Sts2Sim.Core/Runs/VisibleContentProjection.cs
+@@ -121,6 +121,6 @@ public static partial class VisibleContentProjection
+         // TheScythe and Thrash. Persistent Block: GeneticAlgorithm. Quest countdowns:
+         // Dowsing/Guilty. Configured descriptions: MadScience/Disintegration/Wither.
+-        // Abundance candidates, Bolas/ThrummingHatchet/Fetch turn stamps, Bombardment's
+-        // replay guard, TheHunt pending rewards and Regret's settlement scratch are not
++        // Abundance candidates, Bolas/ThrummingHatchet/Fetch turn stamps,
++        // TheHunt pending rewards and Regret's settlement scratch are not
+         // displayed description values. SpoilsMap's map target is not a card placeholder.
+         if (card is Claw or KinglyPunch or Maul or Rampage or SovereignBlade or TheBall or TheScythe or Thrash)
+@@ -234,4 +234,15 @@ public static partial class VisibleContentProjection
+             badge = IsInCombat(relic) && !relic.IsCanonical && cooldown > 0 ? cooldown : null;
+         }
++        // The player's turn history is cleared before an enemy can ask for a card.
++        if (relic is OrnamentalFan or Shuriken or Kunai && IsInCombat(relic))
++            badge = Read<int>(relic, "_attacksThisTurn") % 3;
++        if (relic is LetterOpener && IsInCombat(relic))
++            badge = Read<int>(relic, "_skillsThisTurn") % 3;
++        if (relic is BrilliantScarf && IsInCombat(relic))
++            badge = Read<int>(relic, "_cardsPlayed") is var count && count < 5 ? count : null;
++        // ShowCounter is true in combat until AfterSideTurnStart activates the relic.
++        if (relic is PaelsFlesh && IsInCombat(relic) &&
++            relic.Owner.PlayerCombatState?.TurnNumber is 1 or 2)
++            badge = relic.Owner.PlayerCombatState.TurnNumber;
+         if (relic is StoneCalendar)
+         {
 diff --git a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs b/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
 index 2f8aa887da2aee1a7af8020537981d1219736c25..9d941d55830493eec9810b4ea5b4cbadf8e9087b 100644
 --- a/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
 +++ b/tests/Sts2Sim.Core.Tests/Combat/CombatStateCloneTests.cs
 @@ -492,4 +492,5 @@ public sealed class CombatStateCloneTests
          originalCombat.Hand.AddInternal(originalAbundance);
- 
+
 +        original.CardSelectionSource = new Models.LegacySelectionDecisionSource();
          await originalAbundance.PlayAsync(target: null);
- 
+
 @@ -586,4 +587,5 @@ public sealed class CombatStateCloneTests
          originalCombat.Hand.AddInternal(originalAbundance);
- 
+
 +        original.CardSelectionSource = new Models.LegacySelectionDecisionSource();
          await originalAbundance.PlayAsync(target: null);
- 
+
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs b/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
-index a7d79bd910c9a02705f280cbff6e76f3ddd2c9b0..2a30aecb47c4ccef3f22c4b2d9430f6aba74f0f9 100644
+index a7d79bd910c9a02705f280cbff6e76f3ddd2c9b0..518c964883a9956182406d57639f67a28c820343 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
 +++ b/tests/Sts2Sim.Core.Tests/Models/Cards/AbundanceTests.cs
 @@ -39,4 +39,20 @@ public sealed class AbundanceTests : IDisposable
      }
- 
+
 +    [Fact]
-+    public async Task Play_AllowsSkippingAllThreePowers()
++    public async Task Play_RequiresOnePower()
 +    {
 +        (Player player, CombatRoom room) = await CreateCombatAsync("abundance-skip");
-+        var selection = new LegacySelectionDecisionSource(chooseZero: true);
++        var selection = new LegacySelectionDecisionSource();
 +        room.Engine.State.CardSelectionSource = selection;
 +        Abundance abundance = AddToHand<Abundance>(player);
 +
 +        await abundance.PlayAsync(target: null);
 +
 +        var request = Assert.Single(selection.Requests);
-+        Assert.Equal((0, 1, true), (request.MinCount, request.MaxCount, request.Cancelable));
++        Assert.Equal((1, 1, false), (request.MinCount, request.MaxCount, request.Cancelable));
 +        Assert.Equal(3, request.Candidates.Count);
-+        Assert.All(request.Candidates, card => Assert.DoesNotContain(card, player.PlayerCombatState!.Hand.Cards));
++        Assert.Contains(request.Candidates[0], player.PlayerCombatState!.Hand.Cards);
 +    }
 +
      [Theory]
@@ -259,7 +712,7 @@ index a7d79bd910c9a02705f280cbff6e76f3ddd2c9b0..2a30aecb47c4ccef3f22c4b2d9430f6a
          return (player, room);
      }
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs b/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
-index 0a7982406aa0332cf40d206c6eeed1bd06f84482..f3640bb84403c91c83691b4c696cdbc1fbb73733 100644
+index 0a7982406aa0332cf40d206c6eeed1bd06f84482..2c7082b6875ae76ac543b47fadd5784a6b4c7ebc 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
 +++ b/tests/Sts2Sim.Core.Tests/Models/Cards/AutoPlayCardTests.cs
 @@ -28,9 +28,48 @@ public sealed class AutoPlayCardTests : IDisposable
@@ -312,6 +765,31 @@ index 0a7982406aa0332cf40d206c6eeed1bd06f84482..f3640bb84403c91c83691b4c696cdbc1
 +
      public void Dispose() => ModelDb.ResetForTests();
 
+@@ -331,14 +370,22 @@ public sealed class AutoPlayCardTests : IDisposable
+
+     [Fact]
+-    public async Task Bombardment_DealsDamageTwice()
++    public async Task Bombardment_ReplaysFromExhaustAtEachSubsequentTurn()
+     {
+         (Player player, CombatRoom room) = await CreateCombatAsync("bombardment");
+         Bombardment card = AddToHand<Bombardment>(player);
+         Creature enemy = room.Engine.State.HittableEnemies.Single();
++        enemy.SetMaxHpInternal(100);
++        enemy.SetCurrentHpInternal(100);
+         int hpBefore = enemy.CurrentHp;
+
+         await card.PlayAsync(enemy);
+
+-        Assert.Equal(hpBefore - 36, enemy.CurrentHp);
++        Assert.Equal(hpBefore - 18, enemy.CurrentHp);
++        for (int turn = 2; turn <= 3; turn++)
++        {
++            Assert.Same(player.PlayerCombatState!.ExhaustPile, card.Pile);
++            await Sts2Sim.Core.Hooks.Hook.AfterAutoPrePlayPhaseEntered(room.Engine.State, player);
++            Assert.Equal(hpBefore - turn * 18, enemy.CurrentHp);
++        }
+     }
+
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs b/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
 index ae47dd6abc2f8ea6aa53702d8455a2cf748f93e8..559a7e7872a0af4b0ec0f6a6faf6ad0dc80cef8b 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Characters/IroncladPoolTests.cs
@@ -323,12 +801,241 @@ index ae47dd6abc2f8ea6aa53702d8455a2cf748f93e8..559a7e7872a0af4b0ec0f6a6faf6ad0d
 +        (typeof(Cascade), CardRarity.Rare, 0), // v0.111.1 CardEnergyCost.Canonical (still X)
          (typeof(Cinder), CardRarity.Common, 2),
          (typeof(Colossus), CardRarity.Uncommon, 1),
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound2ExistingTests.cs b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound2ExistingTests.cs
+index 7abae33557247bdceb31458b5d517ec2a0ba792d..d8ee3254938f8976e4922efd711f7eb9c3667c85 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound2ExistingTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound2ExistingTests.cs
+@@ -220,5 +220,5 @@ public sealed class HiveFidelityRound2ExistingTests : IDisposable
+         player.PlayerCombatState.ResetEnergy();
+
+-        await Hook.AfterEnergyReset(room.Engine.State, player);
++        await Hook.AfterSideTurnStart(room.Engine.State, CombatSide.Player, [player.Creature]);
+
+         Assert.Equal(player.PlayerCombatState.MaxEnergy, player.PlayerCombatState.Energy);
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
+index f24d2f3ce60e10237bf7e5545e18ad7ab7f52901..5e26d495fe35c86de7466084ba7ad6afe8bd927b 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Events/HiveFidelityRound4Tests.cs
+@@ -157,4 +157,191 @@ public sealed class HiveFidelityRound4Tests : IDisposable
+     }
+
++    [Fact]
++    public async Task AlchemicalCoffer_FillsOnlyTheSlotsItAdds()
++    {
++        var (_, player) = CreateRun("coffer-slots");
++        int before = player.PotionSlots.Count;
++        await RelicCmd.Obtain(ModelDb.Relic<AlchemicalCoffer>(), player);
++        Assert.Equal(before + 4, player.PotionSlots.Count);
++        Assert.All(player.PotionSlots.Take(before), Assert.Null);
++        Assert.All(player.PotionSlots.Skip(before), Assert.NotNull);
++    }
++
++    [Theory]
++    [InlineData(typeof(OrnamentalFan))]
++    [InlineData(typeof(Kunai))]
++    [InlineData(typeof(Shuriken))]
++    [InlineData(typeof(LetterOpener))]
++    public async Task CombatBadge_RetainedAcrossEnemyCardSelection(Type type)
++    {
++        var (run, player) = CreateRun("fan-badge");
++        await RelicCmd.Obtain((RelicModel)ModelDb.Get(type), player);
++        var room = await EnterCombat(run);
++        ClearCombatPiles(player);
++        if (type == typeof(LetterOpener))
++            await room.Engine.PlayCardAsync(player, AddToHand<DefendRegent>(player), null);
++        else
++            await room.Engine.PlayCardAsync(player, AddToHand<StrikeRegent>(player), room.Engine.State.Enemies.Single());
++        player.PlayerCombatState!.EndOfTurnCleanup();
++
++        var relic = player.Relics.Single(r => r.GetType() == type);
++        Assert.Equal("1", VisibleContentProjection.ForRelic(relic).Values
++            .SingleOrDefault(v => v.Name == "DisplayAmount")?.Value);
++    }
++
++    [Fact]
++    public async Task BrilliantScarf_OnlyTheFifthHandCardIsFree()
++    {
++        var (run, player) = CreateRun("scarf");
++        await RelicCmd.Obtain(ModelDb.Relic<BrilliantScarf>(), player);
++        var scarf = player.Relics.OfType<BrilliantScarf>().Single();
++        var room = await EnterCombat(run);
++        ClearCombatPiles(player);
++        var deckCard = AddToDeck<DefendRegent>(player);
++        player.PlayerCombatState!.Energy = 5;
++        for (int i = 1; i <= 5; i++)
++        {
++            var card = AddToHand<DefendRegent>(player);
++            Assert.Equal(i == 5 ? 0 : 1, card.EnergyCost);
++            Assert.False(scarf.TryModifyEnergyCostInCombatLate(deckCard, 1, out _));
++            await room.Engine.PlayCardAsync(player, card, null);
++            Assert.Equal(i < 5 ? i.ToString() : null, VisibleContentProjection.ForRelic(scarf).Values
++                .SingleOrDefault(v => v.Name == "DisplayAmount")?.Value);
++        }
++    }
++
++    [Fact]
++    public async Task MinionStrike_CountsForPerfectedStrikeEvenWhenExhausted()
++    {
++        var (run, player) = CreateRun("minion-strike");
++        await EnterCombat(run);
++        ClearCombatPiles(player);
++        var strike = AddToHand<PerfectedStrike>(player);
++        var minion = (MinionStrike)ModelDb.Card<MinionStrike>().MutableClone();
++        minion.AssignOwner(player);
++        CardPileCmd.Add(minion, PileType.Exhaust);
++
++        Assert.True(strike.TryGetThrashDamageVariable(out decimal damage));
++        Assert.Equal(10m, damage);
++        Assert.Contains(CardTag.Minion, minion.Tags);
++    }
++
++    [Theory]
++    [InlineData(3, 1)]
++    [InlineData(0, 0)]
++    public void Snecko_UpgradeCapsOnlyHigherAbsoluteCosts(int roll, int expected)
++    {
++        var card = (Stampede)ModelDb.Card<Stampede>().MutableClone();
++        card.SetTemporaryCostOverrideThisCombat(roll);
++        card.Upgrade();
++        Assert.Equal(expected, card.LocalEnergyCost);
++        card.AddEnergyCostThisTurn(1);
++        Assert.Equal(expected + 1, card.LocalEnergyCost);
++    }
++
++    [Fact]
++    public async Task PaelsFlesh_ShowsTheFirstTwoTurns()
++    {
++        var (run, player) = CreateRun("pael-badge");
++        await RelicCmd.Obtain(ModelDb.Relic<PaelsFlesh>(), player);
++        var relic = player.Relics.OfType<PaelsFlesh>().Single();
++        string? Counter() => VisibleContentProjection.ForRelic(relic).Values
++            .SingleOrDefault(v => v.Name == "DisplayAmount")?.Value;
++        Assert.Null(Counter());
++        await EnterCombat(run);
++        Assert.Equal("1", Counter());
++        player.PlayerCombatState!.TurnNumber = 2;
++        Assert.Equal("2", Counter());
++        player.PlayerCombatState.TurnNumber = 3;
++        Assert.Null(Counter());
++    }
++
++    [Fact]
++    public async Task PaelsEye_WhisperingEarringCountsOnTurnOne()
++    {
++        var (run, player) = CreateRun("earring-turn");
++        await RelicCmd.Obtain(ModelDb.Relic<PaelsEye>(), player);
++        await EnterCombat(run);
++        await RelicCmd.Obtain(ModelDb.Relic<WhisperingEarring>(), player);
++        var eye = player.Relics.OfType<PaelsEye>().Single();
++        await eye.BeforeSideTurnEndEarly(CombatSide.Player, [player.Creature]);
++        Assert.False(eye.ShouldTakeExtraTurn(player));
++        Assert.NotEmpty(player.PlayerCombatState!.Hand.Cards);
++    }
++
++    [Fact]
++    public async Task Sandpit_ExpiryCannotConsumeARevive()
++    {
++        var (run, player) = CreateRun("sandpit-revive");
++        await RelicCmd.Obtain(ModelDb.Relic<LizardTail>(), player);
++        var room = await EnterCombat(run);
++        Creature enemy = room.Engine.State.Enemies.Single();
++        var pit = (SandpitPower)ModelDb.Power<SandpitPower>().MutableClone();
++        pit.Target = player.Creature;
++        await pit.AfterRemoved(enemy);
++        Assert.True(player.Creature.IsDead);
++        Assert.False(player.Relics.OfType<LizardTail>().Single().IsUsedUp);
++    }
++
++    [Fact]
++    public void Wither_FaceShowsAccumulatedTurnEndDamage()
++    {
++        var card = (Wither)ModelDb.Card<Wither>().MutableClone();
++        card.FakeUpgrade();
++        card.FakeUpgrade();
++        Assert.Equal(9d, CardFaceBaseValues.Get(card, "Damage"));
++    }
++
++    [Fact]
++    public async Task SpikedGauntlets_DoesNotTaxUnselectedPowerChoices()
++    {
++        var (run, player) = CreateRun("gauntlets-offer");
++        await RelicCmd.Obtain(ModelDb.Relic<SpikedGauntlets>(), player);
++        await EnterCombat(run);
++        var power = (Rupture)ModelDb.Card<Rupture>().MutableClone();
++        power.AssignOwner(player);
++        Assert.Equal(1, power.EnergyCost);
++        CardPileCmd.Add(power, PileType.Hand);
++        Assert.Equal(2, power.EnergyCost);
++    }
++
++    [Theory]
++    [InlineData(typeof(Sts2Sim.Core.Models.Events.Symbiote), "KILL_WITH_FIRE")]
++    [InlineData(typeof(Sts2Sim.Core.Models.Events.Trial), "NONDESCRIPT_INNOCENT")]
++    [InlineData(typeof(Sts2Sim.Core.Models.Events.EndlessConveyor), "JELLY_LIVER")]
++    public async Task Transform_DoesNotOfferQuests(Type type, string option)
++    {
++        var (run, player) = CreateRun("quest-3");
++        player.Gold = 150;
++        var source = new HiveRound4SelectionSource(r => r.Candidates.Take(r.MinCount).ToArray());
++        _ = new RunDriver(run, source);
++        var egg = AddToDeck<ByrdonisEgg>(player);
++        var ev = (EventModel)ModelDb.Get(type).MutableClone();
++        ev.AssignOwner(player);
++        ev.BeginEvent(run);
++        if (ev is Sts2Sim.Core.Models.Events.Trial)
++            await ev.ChooseOption(ev.CurrentOptions.Single(o => o.Key == "ACCEPT"));
++        await ev.ChooseOption(ev.CurrentOptions.Single(o => o.Key == option));
++        Assert.DoesNotContain(egg, Assert.Single(source.Requests).Candidates);
++    }
++
++    [Fact]
++    public async Task Eggs_UpgradeAlreadyPopulatedCombatOffers()
++    {
++        var (run, player) = CreateRun("pending-eggs");
++        var room = new CombatRoom(() => (MonsterModel)ModelDb.Monster<TrainingDummy>().MutableClone());
++        run.PushRoom(room);
++        await room.Enter(run);
++        room.Engine.State.Enemies[0].LoseHpInternal(decimal.MaxValue, default);
++        room.Engine.CheckWinCondition();
++        await room.ResolveOutcomeAsync();
++        var reward = room.Rewards!.Card;
++        Assert.Contains(reward.Options, c => c.IsUpgradable);
++        await RelicCmd.Obtain(ModelDb.Relic<ToxicEgg>(), player);
++        await RelicCmd.Obtain(ModelDb.Relic<MoltenEgg>(), player);
++        await RelicCmd.Obtain(ModelDb.Relic<FrozenEgg>(), player);
++        Assert.DoesNotContain(reward.Options, c => c.IsUpgradable);
++    }
++
+     private static (RunState Run, Player Player) CreateRun(string seed)
+     {
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Events/HiveRelicContractTests.cs b/tests/Sts2Sim.Core.Tests/Models/Events/HiveRelicContractTests.cs
+index 9c3127711f1c5b332a85b574e2f63c4669a6c055..084586257c40a95edb5045f2b8ef9dd15cf388d0 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Events/HiveRelicContractTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Events/HiveRelicContractTests.cs
+@@ -207,4 +207,7 @@ public sealed class HiveRelicContractTests : IDisposable
+         gold = player.Gold;
+         await Hook.AfterEnergyReset(room.Engine.State, player);
++        Assert.Equal(0, player.PlayerCombatState.Energy);
++        var tears = player.Relics.OfType<PaelsTears>().Single();
++        await tears.AfterSideTurnStart(Sts2Sim.Core.Combat.CombatSide.Player, [player.Creature]);
+         Assert.Equal(2, player.PlayerCombatState.Energy);
+         Assert.True(gold == player.Gold, "SealOfGold must not fire on AfterEnergyReset (game SealOfGold.AfterSideTurnStart)");
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Monsters/BattleFriendTests.cs b/tests/Sts2Sim.Core.Tests/Models/Monsters/BattleFriendTests.cs
+index 7558bdf22d5682d6a226bfdc99dae12d3b133691..d26f52bd99ad106f21b9ffb54ba641d7971addba 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Monsters/BattleFriendTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Monsters/BattleFriendTests.cs
+@@ -36,4 +36,5 @@ public sealed class BattleFriendTests : IDisposable
+         Assert.Same(monster.Creature, enemy);
+         Assert.Equal(CombatSide.Enemy, enemy.Side);
++        Assert.Empty(monster.NextMove!.Intents);
+         Assert.Equal(expectedHp, enemy.MaxHp);
+         Assert.Equal(expectedHp, enemy.CurrentHp);
 diff --git a/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs b/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
 index fc80ecd1eb5afa04effc908a352df59cad88a2a1..eb70b4ee1bab154696673865d200e54712a9bfb8 100644
 --- a/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
 +++ b/tests/Sts2Sim.Core.Tests/Models/Potions/RarePotionBatch2Tests.cs
 @@ -309,5 +309,22 @@ public sealed class RarePotionBatch2Tests : IDisposable
- 
+
      [Fact]
 -    public async Task Gigantification_IgnoresOtherOwnerSkillSourceAndUnpoweredAttack()
 +    public async Task Gigantification_AnAttackByOstySpendsTheCardOwnersCharge()
@@ -353,21 +1060,32 @@ index fc80ecd1eb5afa04effc908a352df59cad88a2a1..eb70b4ee1bab154696673865d200e547
          (RunState runState, Player owner) = CreateRun("gigantification-gates");
 @@ -326,14 +343,17 @@ public sealed class RarePotionBatch2Tests : IDisposable
          int hpBefore = enemy.CurrentHp;
- 
+
 +        Assert.Equal(3m, power.ModifyDamageMultiplicative(enemy, 2m, ValueProp.Move, owner.Creature, ownerPowered, null));
          await DamageCmd.Attack(2m).FromCard(allyAttack, null).Targeting(enemy).Execute();
 +        // Native BeforeAttack checks the card type. The multiplier also applies to
 +        // a powered move from a skill while unclaimed, without consuming the charge.
          await DamageCmd.Attack(2m).FromCard(ownerSkill, null).Targeting(enemy).Execute();
          await DamageCmd.Attack(2m).FromCard(ownerUnpowered, null).Unpowered().Targeting(enemy).Execute();
- 
+
 -        Assert.Equal(hpBefore - 6, enemy.CurrentHp);
 +        Assert.Equal(hpBefore - 10, enemy.CurrentHp);
          Assert.Equal(1, power.Amount);
- 
+
          await DamageCmd.Attack(2m).FromCard(ownerPowered, null).Targeting(enemy).Execute();
- 
+
 -        Assert.Equal(hpBefore - 12, enemy.CurrentHp);
 +        Assert.Equal(hpBefore - 16, enemy.CurrentHp);
          Assert.DoesNotContain(power, owner.Creature.Powers);
      }
+diff --git a/tests/Sts2Sim.Core.Tests/Models/Relics/LavaRockTests.cs b/tests/Sts2Sim.Core.Tests/Models/Relics/LavaRockTests.cs
+index 106d12ca867456746134a9c27e2138ed8b28c239..53b75e9cc6a538fefa02e78bc6c3bb65369f4154 100644
+--- a/tests/Sts2Sim.Core.Tests/Models/Relics/LavaRockTests.cs
++++ b/tests/Sts2Sim.Core.Tests/Models/Relics/LavaRockTests.cs
+@@ -49,5 +49,5 @@ public sealed class LavaRockTests : IDisposable
+         Assert.Equal(rewardsRngBefore + 2, owner.PlayerRng.Rewards.Counter);
+         Assert.True(relic.HasTriggered);
+-        Assert.True(relic.IsUsedUp);
++        Assert.False(relic.IsUsedUp);
+
+         var repeated = new List<Reward>();
