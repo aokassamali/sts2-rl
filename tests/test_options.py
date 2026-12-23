@@ -15,7 +15,8 @@ class OptionTests(unittest.TestCase):
         self.relics, self.potions = RelicEncoder(100), PotionEncoder(65)
         self.encoder = OptionEncoder(14, self.relics, self.potions)
         self.options = {name: torch.zeros(3, 16, dtype=torch.long)
-                        for name in ("kinds", "keys", "relic_ids", "potion_ids", "prices")}
+                        for name in ("kinds", "keys", "relic_ids", "potion_ids",
+                                     "prices", "gold", "hp", "max_hp")}
         # The first run is in a shop, the second at a rest site, the third in a fight.
         self.options["kinds"][0, :2] = torch.tensor([RELIC, POTION])
         self.options["relic_ids"][0, 0] = 57
@@ -38,6 +39,18 @@ class OptionTests(unittest.TestCase):
             after, _ = self.encoder(**changed)
             self.assertFalse(torch.allclose(before[0, 0], after[0, 0]), name)
             torch.testing.assert_close(before[1], after[1])
+
+    def test_prices_and_signed_changes_are_scaled(self):
+        seen = []
+        self.encoder.project.register_forward_pre_hook(lambda _, inputs: seen.append(inputs[0]))
+        self.options["gold"][1, 0] = -50
+        self.options["hp"][1, 0] = 15
+        self.options["max_hp"][1, 0] = -3
+        self.encoder(**self.options)
+        self.assertEqual(seen[0].shape, (3, 16, 92))
+        torch.testing.assert_close(seen[0][:2, 0, -4:], torch.tensor([
+            [1.5, 0, 0, 0], [0, -0.5, 1.5, -0.3],
+        ]))
 
     def test_shares_relics_and_potions(self):
         vectors, _ = self.encoder(**self.options)

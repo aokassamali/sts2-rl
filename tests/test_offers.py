@@ -8,16 +8,17 @@ from sts2rl.encoding.offers import OfferEncoder, option_packs
 class OfferTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(0)
-        self.encoder = OfferEncoder()
+        self.encoder = OfferEncoder(25)
         self.cards, self.options = torch.zeros(3, 32, 64), torch.zeros(3, 16, 64)
         # The server sends whole numbers.
         self.prices = torch.zeros(3, 32, dtype=torch.int32)
         self.packs = torch.zeros(3, 32, dtype=torch.long)
+        self.enchants = torch.zeros_like(self.packs)
         self.prices[0, :3] = torch.tensor([50, 150, 0])                # A shop.
         self.packs[1, :6] = torch.tensor([1, 1, 1, 2, 2, 2])           # Two packs of three.
 
     def encode(self):
-        return self.encoder(self.cards, self.prices, self.packs,
+        return self.encoder(self.cards, self.prices, self.packs, self.enchants,
                             self.options, option_packs(self.packs))
 
     def test_shapes_stay_the_same(self):
@@ -37,6 +38,17 @@ class OfferTests(unittest.TestCase):
         torch.testing.assert_close(options[1, 0], cards[1, 0])
         torch.testing.assert_close(options[1, 1], cards[1, 3])
         self.assertFalse(torch.allclose(options[1, 0], options[1, 1]))
+
+    def test_only_the_enchanted_card_changes(self):
+        before, options = self.encode()
+        self.enchants[2, 0] = 24
+        after, same = self.encode()
+        self.assertTrue(torch.equal(options, same))
+        self.assertEqual((after != before).any(dim=2).nonzero().tolist(), [[2, 0]])
+        torch.testing.assert_close(after[2, 0], self.encoder.enchantment.weight[24])
+        after.sum().backward()
+        used = self.encoder.enchantment.weight.grad.abs().sum(dim=1).nonzero().flatten()
+        self.assertEqual(used.tolist(), [24])
 
     def test_other_options_stay_the_same(self):
         self.assertEqual(option_packs(self.packs)[1].tolist(), [1, 2] + [0] * 14)

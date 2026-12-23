@@ -12,16 +12,18 @@ class OptionEncoder(nn.Module):
         self.key = nn.Embedding(1024, 16, padding_idx=0)
         self.relic = relic_encoder.relic         # the same embedding, not a copy
         self.potion = potion_encoder.potion
-        self.project = nn.Linear(8 + 16 + 32 + 32 + 1, 64)
+        self.project = nn.Linear(8 + 16 + 32 + 32 + 4, 64)
 
-    def forward(self, kinds, keys, relic_ids, potion_ids, prices):
-        """Take five [batch, options] tensors. Return [batch, options, 64] and a mask."""
-        prices = (prices / 100).unsqueeze(-1)            # [batch, options, 1]
+    def forward(self, kinds, keys, relic_ids, potion_ids, prices, gold, hp, max_hp):
+        """Take eight [batch, options] tensors. Return [batch, options, 64] and a mask."""
+        # A price is a cost. The other three numbers are signed changes.
+        amounts = torch.stack([prices / 100, gold / 100, hp / 10, max_hp / 10],
+                              dim=2)                     # [batch, options, 4]
         features = torch.cat([
             self.kind(kinds), self.key(keys),
-            self.relic(relic_ids), self.potion(potion_ids), prices,
-        ], dim=2)                                        # [batch, options, 89]
-        # Every real option has a kind. The other four can be 0 for a real option.
+            self.relic(relic_ids), self.potion(potion_ids), amounts,
+        ], dim=2)                                        # [batch, options, 92]
+        # Every real option has a kind, even when all other inputs are 0.
         present = kinds != 0
         vectors = self.project(features)
         return vectors.masked_fill(~present.unsqueeze(-1), 0), present

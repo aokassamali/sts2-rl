@@ -145,8 +145,8 @@ class RunNet(CombatNet):
         self.rooms = RoomEncoder(len(run_vocab["room_type"]) - 1)    # it adds the empty row itself
         self.options = OptionEncoder(len(run_vocab["option_kind"]), self.relics, self.potions)
         self.situation = SituationEncoder(len(run_vocab["choice"]), len(run_vocab["event"]),
-                                          encounter_count + 1)
-        self.offers = OfferEncoder()
+                                          encounter_count + 1, self.options, self.relics)
+        self.offers = OfferEncoder(len(run_vocab["enchantment"]))
         # Shops add a third place for a card: in your deck, and you can pay to remove it.
         self.zone = nn.Embedding(4, 64, padding_idx=0)
 
@@ -160,11 +160,14 @@ class RunNet(CombatNet):
         rooms, room_mask = self.rooms(run["room_types"], run["room_ahead"])
         options, option_mask = self.options(
             run["option_kinds"], run["option_keys"], run["option_relics"],
-            run["option_potions"], run["option_prices"])
+            run["option_potions"], run["option_prices"], run["option_gold"],
+            run["option_hp"], run["option_max_hp"])
 
-        player = player + self.situation(run["choice"], run["event"], run["boss"])
+        player = player + self.situation(run["choice"], run["event"], run["boss"],
+                                         run["asked_key"], run["asked_relic"])
         packs = option_packs(run["bundle"])
-        cards, options = self.offers(cards, run["card_prices"], run["bundle"], options, packs)
+        cards, options = self.offers(cards, run["card_prices"], run["bundle"],
+                                     run["card_enchants"], options, packs)
 
         out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles,
                                   potions, potion_mask, rooms, room_mask,
