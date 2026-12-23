@@ -1,11 +1,17 @@
-"""The network that reads an encoded fight."""
+"""The networks: one plays single fights, the other a whole act."""
 import torch
 from torch import nn
 
 from sts2rl.encoding.cards import CardEncoder
 from sts2rl.encoding.enemies import EnemyEncoder
+from sts2rl.encoding.offers import OfferEncoder, option_packs
+from sts2rl.encoding.options import OptionEncoder
 from sts2rl.encoding.piles import PileEncoder
 from sts2rl.encoding.player import PlayerEncoder
+from sts2rl.encoding.potions import PotionEncoder
+from sts2rl.encoding.relics import RelicEncoder
+from sts2rl.encoding.rooms import RoomEncoder
+from sts2rl.encoding.situation import SituationEncoder
 
 
 class CombatTransformer(nn.Module):
@@ -109,8 +115,8 @@ class CombatNet(nn.Module):
         self.zone = nn.Embedding(3, 64, padding_idx=0)
         self.picked = nn.Parameter(torch.randn(64))
 
-    def forward(self, obs):
-        """Take an observation from FightSim. Return [batch, moves] scores and [batch] guesses."""
+    def look(self, obs):
+        """Encode everything a fight shows, before the transformer."""
         cards, card_mask = self.cards(*obs.cards)
         enemies, enemy_mask = self.enemies(**obs.enemies)
         player = self.player(*obs.player)
@@ -118,7 +124,49 @@ class CombatNet(nn.Module):
         cards = cards + self.zone(obs.zone) + obs.picked.unsqueeze(2) * self.picked
         pile_cards, _ = self.cards(*obs.piles)
         piles = self.piles(pile_cards, obs.copies)
+        return player, cards, card_mask, enemies, enemy_mask, piles
+
+    def forward(self, obs):
+        """Take an observation from FightSim. Return [batch, moves] scores and [batch] guesses."""
+        player, cards, card_mask, enemies, enemy_mask, piles = self.look(obs)
         # A single fight has no potions, rooms, options or relics to show.
         nothing = (cards[:, :0], card_mask[:, :0]) * 4
         out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles, *nothing)
+        return self.scorer(out, *obs.moves), self.value(out)
+
+
+class RunNet(CombatNet):
+    """Play a whole act: everything CombatNet sees, plus what only a run has."""
+
+    def __init__(self, card_vocab, enemy_vocab, run_vocab, encounter_count):
+        super().__init__(card_vocab, enemy_vocab)
+        self.relics = RelicEncoder(len(run_vocab["relic"]))
+        self.potions = PotionEncoder(len(run_vocab["potion"]))
+        self.rooms = RoomEncoder(len(run_vocab["room_type"]) - 1)    # it adds the empty row itself
+        self.options = OptionEncoder(len(run_vocab["option_kind"]), self.relics, self.potions)
+        self.situation = SituationEncoder(len(run_vocab["choice"]), len(run_vocab["event"]),
+                                          encounter_count + 1)
+        self.offers = OfferEncoder()
+        # Shops add a third place for a card: in your deck, and you can pay to remove it.
+        self.zone = nn.Embedding(4, 64, padding_idx=0)
+
+    def forward(self, obs):
+        """Take an observation from RunSim. Return [batch, moves] scores and [batch] guesses."""
+        run = obs.run
+        player, cards, card_mask, enemies, enemy_mask, piles = self.look(obs)
+
+        relics, relic_mask = self.relics(run["relic_ids"], run["relic_counters"])
+        potions, potion_mask = self.potions(run["potion_ids"])
+        rooms, room_mask = self.rooms(run["room_types"], run["room_ahead"])
+        options, option_mask = self.options(
+            run["option_kinds"], run["option_keys"], run["option_relics"],
+            run["option_potions"], run["option_prices"])
+
+        player = player + self.situation(run["choice"], run["event"], run["boss"])
+        packs = option_packs(run["bundle"])
+        cards, options = self.offers(cards, run["card_prices"], run["bundle"], options, packs)
+
+        out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles,
+                                  potions, potion_mask, rooms, room_mask,
+                                  options, option_mask, relics, relic_mask)
         return self.scorer(out, *obs.moves), self.value(out)
