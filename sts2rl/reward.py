@@ -16,7 +16,7 @@ def fight_reward(won, hp, max_hp):
 
 
 FLOOR_REWARD = 0.02
-BOSS_REWARD = {0: 0, 1: 0.2, 2: 0.5, 3: 3}    # by act; 0 = no boss beaten, 3 = won the game
+BOSS_REWARD = {0: 0, 1: 0.2, 2: 1, 3: 3}    # by act; 0 = no boss beaten, 3 = won the game
 
 
 def run_reward(floors_climbed, boss_beaten):

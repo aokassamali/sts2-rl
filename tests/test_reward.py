@@ -23,7 +23,7 @@ class FightRewardTests(unittest.TestCase):
 class RunRewardTests(unittest.TestCase):
     def test_one_choice(self):
         self.assertAlmostEqual(run_reward(1, 0), 0.02)
-        self.assertEqual([run_reward(0, act) for act in (1, 2, 3)], [0.2, 0.5, 3])
+        self.assertEqual([run_reward(0, act) for act in (1, 2, 3)], [0.2, 1, 3])
         self.assertEqual(run_reward(0, 0), 0)
 
     def test_a_whole_run_adds_up(self):
