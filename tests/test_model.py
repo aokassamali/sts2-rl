@@ -151,5 +151,32 @@ class ValueHeadTests(unittest.TestCase):
         self.assertNotEqual(*guesses)
 
 
+class SizeTests(unittest.TestCase):
+    def test_default_settings_are_two_layers_four_heads_and_twice_the_width_inside(self):
+        layers = CombatTransformer().transformer.layers
+        self.assertEqual(len(layers), 2)
+        self.assertEqual(layers[0].self_attn.num_heads, 4)
+        self.assertEqual(layers[0].linear1.out_features, 128)
+
+    def test_each_setting_reaches_the_transformer(self):
+        model = CombatTransformer(256, layers=6, heads=8)
+        layers = model.transformer.layers
+        self.assertEqual(len(layers), 6)
+        self.assertEqual(layers[0].self_attn.num_heads, 8)
+        self.assertEqual(layers[0].linear1.out_features, 512)
+        weights = sum(p.numel() for p in model.parameters())
+        self.assertEqual(weights, 3162624)
+
+    def test_a_wider_transformer_scorer_and_value_head_fit_together(self):
+        model, scorer, head = CombatTransformer(128, layers=4), MoveScorer(128), ValueHead(128)
+        nothing = (torch.zeros(2, 0, 128), real(2, 0)) * 4
+        out, mask = model(torch.randn(2, 128), torch.randn(2, 5, 128), real(2, 5),
+                          torch.randn(2, 2, 128), real(2, 2), torch.randn(2, 3, 128), *nothing)
+        self.assertEqual(out.shape, (2, 11, 128))
+        positions = torch.zeros(2, 4, dtype=torch.long)
+        self.assertEqual(scorer(out, positions, positions, real(2, 4)).shape, (2, 4))
+        self.assertEqual(head(out).shape, (2,))
+
+
 if __name__ == "__main__":
     unittest.main()

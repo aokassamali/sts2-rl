@@ -35,15 +35,16 @@ def encode_hands(hands, vocab):
 
 
 class CardEncoder(nn.Module):
-    """Turn a batch of hands into [batch size, hand size, 64] vectors."""
+    """Turn a batch of hands into [batch size, hand size, width] vectors."""
 
-    def __init__(self, vocab):
+    def __init__(self, vocab, width=64):
         super().__init__()
-        self.card = nn.Embedding(len(vocab["card"]), 32, padding_idx=0)
-        self.card_type = nn.Embedding(len(vocab["type"]), 8, padding_idx=0)
-        self.target = nn.Embedding(len(vocab["target"]), 4, padding_idx=0)
-        self.effect = nn.Embedding(len(vocab["effect"]), 8, padding_idx=0)
-        self.project = nn.Linear(32 + 8 + 4 + 3 + 8, 64)
+        half, eighth, sixteenth = width // 2, width // 8, width // 16
+        self.card = nn.Embedding(len(vocab["card"]), half, padding_idx=0)
+        self.card_type = nn.Embedding(len(vocab["type"]), eighth, padding_idx=0)
+        self.target = nn.Embedding(len(vocab["target"]), sixteenth, padding_idx=0)
+        self.effect = nn.Embedding(len(vocab["effect"]), eighth, padding_idx=0)
+        self.project = nn.Linear(half + eighth + sixteenth + 3 + eighth, width)
 
     def forward(self, card_ids, types, targets, numbers, effect_ids, amounts):
         weighted = self.effect(effect_ids) * amounts.unsqueeze(-1) / 10

@@ -89,17 +89,18 @@ def scale_enemy_stats(stats):
 
 
 class PowerEncoder(nn.Module):
-    """Turn each creature's powers into 16 numbers. The player can share it."""
+    """Turn each creature's powers into width // 4 numbers. The player can share it."""
 
-    def __init__(self, vocab):
+    def __init__(self, vocab, width=64):
         super().__init__()
-        self.power = nn.Embedding(len(vocab["power"]), 8, padding_idx=0)
+        half, quarter, eighth = width // 2, width // 4, width // 8
+        self.power = nn.Embedding(len(vocab["power"]), eighth, padding_idx=0)
         self.power_mlp = nn.Sequential(
-            nn.Linear(9, 32), nn.ReLU(), nn.Linear(32, 16)
+            nn.Linear(eighth + 1, half), nn.ReLU(), nn.Linear(half, quarter)
         )
 
     def forward(self, power_ids, power_amounts):
-        # [batch, creatures, powers] in, [batch, creatures, 16] out.
+        # [batch, creatures, powers] in, [batch, creatures, width // 4] out.
         power_mask = power_ids != 0
         power_features = torch.cat([
             self.power(power_ids),
@@ -114,15 +115,16 @@ class PowerEncoder(nn.Module):
 class EnemyEncoder(nn.Module):
     """Share the same weights across all enemies, keeping their slots separate."""
 
-    def __init__(self, vocab):
+    def __init__(self, vocab, width=64):
         super().__init__()
-        self.enemy = nn.Embedding(len(vocab["enemy"]), 32, padding_idx=0)
-        self.intent = nn.Embedding(len(vocab["intent"]), 8, padding_idx=0)
+        half, quarter, eighth = width // 2, width // 4, width // 8
+        self.enemy = nn.Embedding(len(vocab["enemy"]), half, padding_idx=0)
+        self.intent = nn.Embedding(len(vocab["intent"]), eighth, padding_idx=0)
         self.intent_mlp = nn.Sequential(
-            nn.Linear(10, 32), nn.ReLU(), nn.Linear(32, 16)
+            nn.Linear(eighth + 2, half), nn.ReLU(), nn.Linear(half, quarter)
         )
-        self.power_encoder = PowerEncoder(vocab)
-        self.project = nn.Linear(32 + 16 + 16 + 3, 64)
+        self.power_encoder = PowerEncoder(vocab, width)
+        self.project = nn.Linear(half + quarter + quarter + 3, width)
 
     def forward(self, *, enemy_ids, enemy_stats, intent_ids, intent_damage,
                 intent_hits, power_ids, power_amounts):

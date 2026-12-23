@@ -6,16 +6,16 @@ from torch import nn
 class RelicEncoder(nn.Module):
     """Relics are never added together: "9 of 10 attacks" must stay next to the attack."""
 
-    def __init__(self, relic_count):
+    def __init__(self, relic_count, width=64):
         super().__init__()
-        self.relic = nn.Embedding(relic_count, 32, padding_idx=0)
-        self.project = nn.Linear(32 + 1, 64)
+        self.relic = nn.Embedding(relic_count, width // 2, padding_idx=0)
+        self.project = nn.Linear(width // 2 + 1, width)
 
     def forward(self, relic_ids, counters):
-        """Take two [batch, relics] tensors. Return [batch, relics, 64] and a mask of real relics."""
-        ids = self.relic(relic_ids)                      # [batch, relics, 32]
+        """Take two [batch, relics] tensors. Return [batch, relics, width] and a mask of real relics."""
+        ids = self.relic(relic_ids)                      # [batch, relics, width // 2]
         counters = (counters / 10).unsqueeze(-1)         # [batch, relics, 1]
-        features = torch.cat([ids, counters], dim=2)     # [batch, relics, 33]
+        features = torch.cat([ids, counters], dim=2)     # [batch, relics, width // 2 + 1]
         present = relic_ids != 0
         vectors = self.project(features)
         return vectors.masked_fill(~present.unsqueeze(-1), 0), present
