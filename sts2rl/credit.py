@@ -16,3 +16,8 @@ def choice_credit(rewards, values, value_after=0, keep=0.95):
         credit[i] = surprise + keep * next_credit
         next_value, next_credit = values[i], credit[i]
     return credit
+
+
+def value_target(credit, value):
+    """Return what the value head should have guessed."""
+    return credit + value

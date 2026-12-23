@@ -1,7 +1,7 @@
 """Credit tests. No game installation needed."""
 import unittest
 
-from sts2rl.credit import choice_credit
+from sts2rl.credit import choice_credit, value_target
 
 GUESSES = [0.70, 0.78, 0.82]    # Take an elite, pick a card, rest before the boss.
 BEAT_BOSS, LOST = [0.02, 0, 1.02], [0.02, 0, 0.02]
@@ -31,6 +31,10 @@ class ChoiceCreditTests(unittest.TestCase):
         moves = [0.60, 0.66, 0.58]
         self.check(choice_credit([0, 0, 0], moves, value_after=0.70), [0.0923, 0.034, 0.12])
         self.check(choice_credit([0, 0, 0], moves), [-0.53945, -0.631, -0.58])
+
+    def test_the_target_is_the_guess_corrected_by_the_credit(self):
+        self.assertAlmostEqual(value_target(0.0923, 0.60), 0.6923)
+        self.assertAlmostEqual(value_target(-0.53945, 0.60), 0.06055)
 
 
 if __name__ == "__main__":

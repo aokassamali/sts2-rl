@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import torch
 
-from sts2rl.credit import choice_credit
+from sts2rl.credit import choice_credit, value_target
 from sts2rl.loss import entropy, ppo_loss, total_loss, value_loss
 from sts2rl.reward import run_reward
 from sts2rl.sim import Observation
@@ -150,7 +150,7 @@ def split_pieces(moves, ended, after):
 
     rows = torch.tensor(ready, dtype=torch.long)
     credits = torch.tensor(credits)
-    targets = credits + moves.guess[rows]
+    targets = value_target(credits, moves.guess[rows])
     keep = moves.obs.moves[2][rows].sum(1) > 1
     rows = rows[keep]
     batch = Batch(tree(lambda x: x[rows], moves.obs), moves.picked[rows], moves.chance[rows],
