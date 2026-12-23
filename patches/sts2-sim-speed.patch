@@ -140,7 +140,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
 -            .Any(model => IsEligibleHookListener(model) && model.ShouldRefillMerchantEntry(entry, player));
 +            .Any(model => ShouldDispatch(model, nameof(AbstractModel.ShouldRefillMerchantEntry)) &&
 +                model.ShouldRefillMerchantEntry(entry, player));
- 
+
      public static void ModifyRewards(IRunState runState, Player player, List<Reward> rewards, RoomType roomType)
 @@ -242,5 +243,5 @@ public static class Hook
          foreach (AbstractModel model in runState.IterateHookListeners(player.Creature.CombatState))
@@ -319,7 +319,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
          var inCombat = new HashSet<AbstractModel>(ordered, ReferenceEqualityComparer.Instance);
 @@ -552,4 +565,12 @@ public static class Hook
      }
- 
+
 +    // Test at dispatch time: earlier listeners can change eligibility and subscriptions.
 +    // Use only for neutral base implementations with no other per-listener work.
 +    private static bool ShouldDispatch(AbstractModel model, string hook) =>
@@ -420,7 +420,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
 +            .Any(model => ShouldDispatch(model, nameof(AbstractModel.ShouldTakeExtraTurn)) &&
 +                model.ShouldTakeExtraTurn(player));
      }
- 
+
 @@ -750,5 +773,5 @@ public static class Hook
          foreach (AbstractModel model in IterateCombatHookListeners(combatState).ToArray())
          {
@@ -819,7 +819,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
              if (itemCap < cap)
 @@ -1808,9 +1834,9 @@ public static class Hook
          List<AbstractModel> changed = new();
- 
+
 -        void Round(Func<AbstractModel, decimal, decimal> modify)
 +        void Round(string hook, Func<AbstractModel, decimal, decimal> modify)
          {
@@ -839,7 +839,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
 +            Round(nameof(AbstractModel.ModifyHpLostBeforeOstyLate),
 +                (item, value) => item.ModifyHpLostBeforeOstyLate(target, value, props, dealer, cardSource));
          }
- 
+
          if (phases.HasFlag(HpLossHookPhase.AfterOsty))
          {
 -            Round((item, value) => item.ModifyHpLostAfterOsty(target, value, props, dealer, cardSource));
@@ -849,7 +849,7 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
 +            Round(nameof(AbstractModel.ModifyHpLostAfterOstyLate),
 +                (item, value) => item.ModifyHpLostAfterOstyLate(target, value, props, dealer, cardSource));
          }
- 
+
 @@ -1869,5 +1899,5 @@ public static class Hook
          foreach (AbstractModel item in combatState.IterateHookListeners())
          {
@@ -990,23 +990,35 @@ index edbc97a92e2c30bc41c1c7cda70bc7494a1bec5a..8aef85cf0e7a5926d0cc20b1425b0a8f
              if (item.ShouldStopCombatFromEnding())
              {
 diff --git a/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs b/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
-index 0f44779d757b049941a6c11d91ddc3e3a3242e9b..b0dde379f03fad1317240352e1bef30b4658f513 100644
+index 0f44779d757b049941a6c11d91ddc3e3a3242e9b..a944ed5f16dd111a01baecbeb3794161c9eef94a 100644
 --- a/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
 +++ b/src/Sts2Sim.Core/Hooks/HookOverrideIndex.cs
-@@ -7,9 +7,31 @@ namespace Sts2Sim.Core.Hooks;
- 
+@@ -7,9 +7,42 @@ namespace Sts2Sim.Core.Hooks;
+
  /// <summary>
 -/// Immutable type capabilities for the three neutral cost slots and two completed-Task
 -/// pile slots. No instance, eligibility, notification or Hook result is cached.
 +/// Immutable type capabilities for neutral hooks, including the specialized cost and pile slots.
 +/// No instance, eligibility, notification or Hook result is cached.
  /// </summary>
- internal static class HookOverrideIndex
+-internal static class HookOverrideIndex
++internal sealed class HookOverrideIndex
  {
-+    private static readonly ConcurrentDictionary<Type, HashSet<string>> Overrides = new();
++    private static readonly ConcurrentDictionary<Type, HookOverrideIndex> Cache = new();
++    private readonly HashSet<string> _names;
++    private readonly byte _cost, _pile;
++
++    private HookOverrideIndex(Type type)
++    {
++        _names = FindOverrides(type);
++        _cost = ResolveCoverage(type, BaseSlots, (byte)CostSlot.All);
++        _pile = ResolveCoverage(type, BasePileSlots, (byte)PileSlot.All);
++    }
++
++    internal static HookOverrideIndex For(Type type) => Cache.GetOrAdd(type, static t => new(t));
 +
 +    internal static bool MayOverride(AbstractModel model, string hook) =>
-+        Overrides.GetOrAdd(model.GetType(), FindOverrides).Contains(hook);
++        model.HookOverrides._names.Contains(hook);
 +
 +    private static HashSet<string> FindOverrides(Type type)
 +    {
@@ -1027,11 +1039,31 @@ index 0f44779d757b049941a6c11d91ddc3e3a3242e9b..b0dde379f03fad1317240352e1bef30b
 +
      [Flags]
      internal enum CostSlot : byte { Energy = 1, EnergyLate = 2, Star = 4, All = 7 }
+@@ -17,6 +50,4 @@ internal static class HookOverrideIndex
+     internal enum PileSlot : byte { Normal = 1, Late = 2, All = 3 }
+
+-    private static readonly ConcurrentDictionary<Type, byte> CostCoverage = new();
+-    private static readonly ConcurrentDictionary<Type, byte> PileCoverage = new();
+     private static readonly MethodInfo[] BaseSlots =
+     [
+@@ -37,10 +68,8 @@ internal static class HookOverrideIndex
+
+     internal static bool MayOverride(AbstractModel model, CostSlot slot) =>
+-        (CostCoverage.GetOrAdd(model.GetType(), static type => ResolveCoverage(type, BaseSlots, (byte)CostSlot.All))
+-            & (byte)slot) != 0;
++        (model.HookOverrides._cost & (byte)slot) != 0;
+
+     internal static bool MayOverride(AbstractModel model, PileSlot slot) =>
+-        (PileCoverage.GetOrAdd(model.GetType(), static type => ResolveCoverage(type, BasePileSlots, (byte)PileSlot.All))
+-            & (byte)slot) != 0;
++        (model.HookOverrides._pile & (byte)slot) != 0;
+
+     private static MethodInfo ResolveBaseSlot(string name, Type[] parameters) =>
 diff --git a/src/Sts2Sim.Core/Map/MapPathPruning.cs b/src/Sts2Sim.Core/Map/MapPathPruning.cs
-index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e45207f0f 100644
+index 2a7edee894ba5feefcc1c72d41af36f12968bff5..773fce0f1a9633f22269ea81cecd5d3707f02143 100644
 --- a/src/Sts2Sim.Core/Map/MapPathPruning.cs
 +++ b/src/Sts2Sim.Core/Map/MapPathPruning.cs
-@@ -100,7 +100,8 @@ public static class MapPathPruning
+@@ -100,7 +100,9 @@ public static class MapPathPruning
      public static List<List<MapPoint[]>> FindMatchingSegments(MapPoint startingMapPoint)
      {
 -        var buckets = new Dictionary<ulong, List<SegmentGroup>>();
@@ -1039,10 +1071,11 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
 +        var groups = new Dictionary<SegmentKey, List<MapPoint[]>>();
          var path = new List<MapPoint>();
 +        var finished = new HashSet<MapPoint>();
++        var limits = SegmentLimits(startingMapPoint);
 +        int firstNew = 0;
- 
+
          // Preserve FindAllPaths' child order and stop at the first Boss. Only the
-@@ -108,8 +109,10 @@ public static class MapPathPruning
+@@ -108,8 +110,10 @@ public static class MapPathPruning
          void Visit(MapPoint point)
          {
 +            firstNew = Math.Min(firstNew, path.Count);
@@ -1050,16 +1083,16 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
              if (point.PointType == MapPointType.Boss)
              {
 -                AddSegments(path, buckets, numbers);
-+                AddSegments(path, groups, finished, firstNew);
++                AddSegments(path, groups, finished, firstNew, limits);
 +                firstNew = path.Count;
              }
              else
-@@ -121,21 +124,11 @@ public static class MapPathPruning
+@@ -121,21 +125,11 @@ public static class MapPathPruning
              }
              path.RemoveAt(path.Count - 1);
 +            finished.Add(point);
          }
- 
+
          Visit(startingMapPoint);
 -        var duplicates = new List<SegmentGroup>();
 -        foreach (List<SegmentGroup> bucket in buckets.Values)
@@ -1079,11 +1112,49 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
 +        return groups.Values.Where(group => group.Count > 1)
 +            .OrderBy(group => GenerateSegmentKey(group[0]), StringComparer.Ordinal).ToList();
      }
- 
-@@ -162,44 +155,41 @@ public static class MapPathPruning
+
+@@ -162,44 +156,81 @@ public static class MapPathPruning
      }
- 
+
 +    private readonly record struct SegmentKey(MapCoord Start, MapCoord End, UInt128 Types, string? Extra);
++
++    // Two accepted segments must have distinct interior points, with matching
++    // types at each position. Bound the length before allocating candidate groups.
++    private static Dictionary<MapPoint, int>? SegmentLimits(MapPoint root)
++    {
++        var depths = new Dictionary<(MapPoint, MapPoint), int>();
++        int Interior(MapPoint a, MapPoint b)
++        {
++            if (a.PointType == MapPointType.Boss) return 0;
++            if (depths.TryGetValue((a, b), out int n)) return n;
++            foreach (var x in a.Children)
++                foreach (var y in b.Children)
++                    if (x != y && x.PointType == y.PointType)
++                        n = Math.Max(n, 1 + Interior(x, y));
++            return depths[(a, b)] = n;
++        }
++
++        var limits = new Dictionary<MapPoint, int>();
++        var starts = new HashSet<MapCoord>();
++        bool Visit(MapPoint p)
++        {
++            if (limits.ContainsKey(p)) return true;
++            if (IsValidSegmentStartMapPoint(p))
++            {
++                // Custom graphs can have distinct nodes with the same start key.
++                var coord = p.coord;
++                if (coord.row == 0) coord.col = 0;
++                if (!starts.Add(coord)) return false;
++                limits[p] = 2 + Interior(p, p);
++            }
++            else limits[p] = 0;
++            if (p.PointType != MapPointType.Boss)
++                foreach (var child in p.Children)
++                    if (!Visit(child)) return false;
++            return true;
++        }
++        return Visit(root) ? limits : null;
++    }
 +
      private static void AddSegments(
          List<MapPoint> path,
@@ -1091,7 +1162,7 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
 -        NumberText numbers)
 +        Dictionary<SegmentKey, List<MapPoint[]>> groups,
 +        HashSet<MapPoint> finished,
-+        int firstNew)
++        int firstNew, Dictionary<MapPoint, int>? limits)
      {
          for (int i = 0; i < path.Count - 1; i++)
          {
@@ -1101,15 +1172,17 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
              {
                  continue;
              }
- 
+
 -            for (int j = 2; j < path.Count - i; j++)
 +            MapCoord start = path[i].coord;
 +            if (start.row == 0) start.col = 0;
 +            int firstEnd = Math.Max(i + 2, firstNew);
++            int stop = limits == null ? path.Count : Math.Min(path.Count, i + limits[path[i]]);
++            if (firstEnd >= stop) continue;
 +            // Four bits per type and a leading 1 encode length as well as leading zeroes.
 +            UInt128 types = 1;
 +            bool fits = true;
-+            for (int j = i; j < path.Count; j++)
++            for (int j = i; j < stop; j++)
              {
 -                MapPoint end = path[i + j];
 -                if (!IsValidSegmentEndMapPoint(end))
@@ -1150,7 +1223,7 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
 +                else if (HasOverlap(group, path, i, length))
                  {
                      continue;
-@@ -207,10 +197,5 @@ public static class MapPathPruning
+@@ -207,10 +238,5 @@ public static class MapPathPruning
                  var segment = new MapPoint[length];
                  path.CopyTo(i, segment, 0, length);
 -                if (group is null)
@@ -1162,9 +1235,9 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
 +                group.Add(segment);
              }
          }
-@@ -256,115 +241,4 @@ public static class MapPathPruning
+@@ -256,115 +282,4 @@ public static class MapPathPruning
      }
- 
+
 -    private static ulong HashKey(SegmentKeyChars key)
 -    {
 -        ulong hash = 14695981039346656037UL;
@@ -1279,12 +1352,21 @@ index 2a7edee894ba5feefcc1c72d41af36f12968bff5..e2b9dcf88ce0e5e7dedd8a9536a2318e
      private static bool PrunePaths(
          MapPoint?[,] grid,
 diff --git a/src/Sts2Sim.Core/Models/AbstractModel.cs b/src/Sts2Sim.Core/Models/AbstractModel.cs
-index c324c739728541542317bd74c4f01cad3ae99be6..3e3a93656c6fbf0b6b88b675a10411b75d64ecdc 100644
+index c324c739728541542317bd74c4f01cad3ae99be6..e551dc2449f3f6e8ff3887c7dd52103093c1b6c3 100644
 --- a/src/Sts2Sim.Core/Models/AbstractModel.cs
 +++ b/src/Sts2Sim.Core/Models/AbstractModel.cs
-@@ -56,4 +56,6 @@ public abstract class AbstractModel : IComparable<AbstractModel>
+@@ -46,4 +46,8 @@ public abstract class AbstractModel : IComparable<AbstractModel>
+     public virtual void ModifyMerchantCardCreationResults(Player player, List<CardModel> cards) { }
+
++    // Membership depends only on runtime type, even on mutable clones.
++    private Hooks.HookOverrideIndex? _hookOverrides;
++    internal Hooks.HookOverrideIndex HookOverrides => _hookOverrides ??= Hooks.HookOverrideIndex.For(GetType());
++
+     public ModelId Id { get; }
+
+@@ -56,4 +60,6 @@ public abstract class AbstractModel : IComparable<AbstractModel>
      public event Action<AbstractModel>? ExecutionFinished;
- 
+
 +    internal bool HasExecutionFinishedSubscribers => ExecutionFinished is not null;
 +
      protected AbstractModel()
@@ -1294,23 +1376,23 @@ index abd77cd4ebdd5e8157c17b08917601290ac09d52..7cae6c663221d14c473e92ce9fc36a5a
 --- a/src/Sts2Sim.Core/Models/ModelDb.cs
 +++ b/src/Sts2Sim.Core/Models/ModelDb.cs
 @@ -17,4 +17,5 @@ public static class ModelDb
- 
+
      private static readonly Dictionary<ModelId, AbstractModel> _contentById = new(_initialCapacity);
 +    private static readonly Dictionary<Type, ModelId> _idsByType = new();
- 
+
      public static void Init(IEnumerable<Type> modelTypes)
 @@ -43,4 +44,5 @@ public static class ModelDb
          AbstractModel value = (AbstractModel)Activator.CreateInstance(type)!;
          _contentById[id] = value;
 +        _idsByType[type] = id;
      }
- 
+
 @@ -49,4 +51,5 @@ public static class ModelDb
      {
          _contentById.Clear();
 +        _idsByType.Clear();
      }
- 
+
 @@ -58,5 +61,6 @@ public static class ModelDb
      public static ModelId GetId(Type type)
      {
@@ -1318,4 +1400,4 @@ index abd77cd4ebdd5e8157c17b08917601290ac09d52..7cae6c663221d14c473e92ce9fc36a5a
 +        // Relic pools look up the same immutable IDs hundreds of times per player.
 +        return _idsByType.TryGetValue(type, out var id) ? id : new ModelId(GetCategory(type), GetEntry(type));
      }
- 
+

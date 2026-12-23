@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Sts2Sim.Core.Combat;
 using Sts2Sim.Core.Map;
 using Sts2Sim.Core.Entities.Cards;
 using Sts2Sim.Core.Hooks;
@@ -103,19 +104,47 @@ static class Catalog
     {
         private readonly Dictionary<(int Id, int Cost, bool Upgraded, string Key, decimal Base), int> cache = new();
 
-        private bool live;
+        [Flags]
+        private enum Modifier { Cost = 1, Damage = 2, Block = 4, All = Cost | Damage | Block }
 
-        public void Clear(bool inCombat)
+        private static readonly Dictionary<Type, Modifier> Modifiers = ModelDb.All<AbstractModel>()
+            .ToDictionary(m => m.GetType(), m => Overrides(m.GetType()));
+
+        private static Modifier Overrides(Type type)
+        {
+            bool Has(string name) => type.GetMethod(name)?.DeclaringType != typeof(AbstractModel);
+            Modifier result = 0;
+            if (Has(nameof(AbstractModel.TryModifyEnergyCostInCombat)) ||
+                Has(nameof(AbstractModel.TryModifyEnergyCostInCombatLate))) result |= Modifier.Cost;
+            if (Has(nameof(AbstractModel.ModifyDamageAdditive)) || Has(nameof(AbstractModel.ModifyDamageMultiplicative)) ||
+                Has(nameof(AbstractModel.ModifyDamageCap))) result |= Modifier.Damage;
+            if (Has(nameof(AbstractModel.ModifyBlockAdditive)) || Has(nameof(AbstractModel.ModifyBlockMultiplicative)))
+                result |= Modifier.Block;
+            return result;
+        }
+
+        private ICombatState? live;
+        private Modifier modifiers;
+
+        public void Clear(ICombatState? state)
         {
             cache.Clear();
             // CombatState stays attached through the reward screen. Deck and
             // reward cards should show base values there (e.g. Strike Dummy).
-            live = inCombat;
+            live = state;
+            modifiers = 0;
+            // The board is read-only while writing a frame. Test once for hooks
+            // that would otherwise scan all the same listeners for every card.
+            if (state != null)
+                foreach (var model in state.RunState.IterateHookListeners(state))
+                    modifiers |= Modifiers.GetValueOrDefault(model.GetType(), Modifier.All);
         }
 
         public Face Read(CardModel card)
         {
-            int id = Card[card.Id], cost = CombatView.Cost(card);
+            int id = Card[card.Id];
+            bool local = live != null && card.CombatState == live && (modifiers & Modifier.Cost) == 0;
+            int cost = local ? Math.Max(0, card.LocalEnergyCost) : CombatView.Cost(card);
             var keys = CardEffects[card.Id];
             var effects = new (int, float)[keys.Length];
             for (int i = 0; i < keys.Length; i++)
@@ -123,11 +152,13 @@ static class Catalog
                 string key = keys[i];
                 decimal value = (decimal)CardFaceBaseValues.Get(card, key);
                 bool damage = key == "Damage" && card.Type == CardType.Attack;
-                if (live && (damage || key == "Block") && card.CombatState is { } state)
+                if (live != null && (damage || key == "Block") && card.CombatState is { } state)
                 {
                     var input = (id, cost, card.IsUpgraded, key, value);
                     bool share = card.Enchantments.Count == 0;
-                    if (share && cache.TryGetValue(input, out int amount)) value = amount;
+                    if (share && state == live && (modifiers & (damage ? Modifier.Damage : Modifier.Block)) == 0)
+                        value = Math.Max(0m, value);
+                    else if (share && cache.TryGetValue(input, out int amount)) value = amount;
                     else
                     {
                         var hero = card.Owner.Creature;

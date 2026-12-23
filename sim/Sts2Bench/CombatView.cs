@@ -71,7 +71,7 @@ sealed class CombatView
 
     public void WritePiles(Frame frame, int row, Player player, PlayerCombatState? combat)
     {
-        Preview.Clear(combat != null);
+        Preview.Clear(combat == null ? null : player.Creature.CombatState);
         piles.Clear();
         if (combat == null) Count(player.Deck, 0);
         else

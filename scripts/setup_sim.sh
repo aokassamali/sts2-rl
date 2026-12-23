@@ -21,36 +21,37 @@ dirty_checkout() {
     exit 1
 }
 
-# Accept exactly clean, the original hooks only, speed, or speed + fixes.
+# Only upgrade known patches on the pinned commit.
 export GIT_OPTIONAL_LOCKS=0
 git -C "$repo" diff --cached --quiet || dirty_checkout
 untracked=$(git -C "$repo" ls-files --others --exclude-standard)
 [[ -z "$untracked" ]] || dirty_checkout
 diff_args=(--full-index -U2 --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/)
-changes=$(git -C "$repo" diff "${diff_args[@]}")
-map=src/Sts2Sim.Core/Map/MapPathPruning.cs
-models=src/Sts2Sim.Core/Models/ModelDb.cs
-hooks=$(awk -v map="a/$map" -v models="a/$models" \
-    '/^diff --git / { skip = ($3 == map || $3 == models) } !skip' "$speed")
-
+changes=$(git -C "$repo" -c diff.suppressBlankEmpty=true diff "${diff_args[@]}")
 if [[ -z "$changes" ]]; then
     git -C "$repo" apply "$speed" "$fixes"
-elif [[ "$changes" == "$hooks" ]]; then
-    git -C "$repo" apply --include="$map" --include="$models" "$speed"
-    git -C "$repo" apply "$fixes"
 elif [[ "$changes" == "$(cat "$speed")" ]]; then
     git -C "$repo" apply "$fixes"
 else
-    # Construct the expected combined diff without touching the working tree or index.
+    # Build the target in a disposable index, leaving the real index alone.
     tmp=$(mktemp -d)
     trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
-    combined=$(
+    (
         export GIT_INDEX_FILE="$tmp/index"
-        git -C "$repo" read-tree HEAD &&
-        git -C "$repo" apply --cached "$speed" "$fixes" &&
-        git -C "$repo" diff --cached "${diff_args[@]}"
+        git -C "$repo" read-tree HEAD
+        git -C "$repo" apply --cached "$speed" "$fixes"
+        if ! git -C "$repo" diff --quiet; then
+            # Exact full-index diffs before this speed update, in order:
+            # original hooks, speed, speed + fixes.
+            case $(printf '%s\n' "$changes" | git -C "$repo" hash-object --stdin) in
+                311fc894aaf315891ac8bf07f0cdc136b8a54e66|\
+                d980de4c9a215ab7b335150a8ae5bbd5b2a8d6aa|\
+                c0e20263e30aec29d05be8b2658de92c8f783fcf)
+                    git -C "$repo" diff -R "${diff_args[@]}" | git -C "$repo" apply - ;;
+                *) dirty_checkout ;;
+            esac
+        fi
     )
-    [[ "$changes" == "$combined" ]] || dirty_checkout
 fi
 
 if ! command -v dotnet >/dev/null; then

@@ -13,5 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../third_party/sts2-sim/src/Sts2Sim.Core/Sts2Sim.Core.csproj" />
+    <!-- New card and event types keep postponing tiering on a single core. -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
   </ItemGroup>
 </Project>
