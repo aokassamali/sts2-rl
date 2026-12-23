@@ -158,10 +158,11 @@ def main():
         except Exception as error:
             print("progress page:", error, flush=True)
 
-    def test():
+    def test(player="network"):
         show("testing")
         result = evaluate(network, seeds, device, args.slots)
-        row = dict(player="network", minutes=done["seconds"] / 60, moves=done["moves"], **result)
+        minutes = 0. if player == "untrained" else done["seconds"] / 60
+        row = dict(player=player, minutes=minutes, moves=done["moves"], **result)
         print("test", json.dumps(row), flush=True)
         with (args.folder / "tests.jsonl").open("a") as file:
             file.write(json.dumps(row) + "\n")
@@ -176,6 +177,8 @@ def main():
             show("training")
             next_save = done["seconds"] + 60
             try:
+                if not saved and not stopping:
+                    test("untrained")
                 obs, waiting = sim.reset(), None
                 while done["seconds"] < limit and not stopping:
                     for group in optimizer.param_groups:
