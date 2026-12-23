@@ -54,11 +54,14 @@ def forward(network, obs, device):
 
 
 @torch.no_grad()
-def play_batch(network, sim, obs, device, waiting=None):
+def play_batch(network, sim, obs, device, waiting=None, elites=None):
     """Keep observations on the CPU, including unfinished pieces from previous updates."""
     kinds = sim.run_vocab["choice"]
     steps = [waiting] if waiting is not None else []
     ended, seconds = [], 0.
+    fight = in_fight(obs, kinds)
+    if elites is not None:
+        elites.observe(obs, sim.current_seeds, fight)
     for _ in range(STEPS):
         start = perf_counter()
         scores, guesses = forward(network, obs, device)
@@ -72,10 +75,15 @@ def play_batch(network, sim, obs, device, waiting=None):
         floors = (obs.player[0][:, 11] * 50).round().long().tolist()
         # following may already show Neow for a different seed.
         rewards = [run_reward(r.floor - floor, r.outcome == WON) for r, floor in zip(results, floors)]
-        steps.append(Moves(obs, picked, chance, guesses, torch.tensor(rewards), in_fight(obs, kinds),
+        next_fight = in_fight(following, kinds)
+        if elites is not None:
+            for i in elites.observe(following, sim.current_seeds, next_fight):
+                if elites.bonus and not results[i].ended:
+                    rewards[i] += elites.bonus
+        steps.append(Moves(obs, picked, chance, guesses, torch.tensor(rewards), fight,
                            obs.run["choice"] == kinds["map"], torch.tensor([r.number for r in results])))
         ended.extend(r for r in results if r.ended)
-        obs = following
+        obs, fight = following, next_fight
 
     # A map reached on step 64 has no move (and hence no guess) in this batch yet.
     after = {}

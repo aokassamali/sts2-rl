@@ -7,6 +7,7 @@ training folder to follow the run.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import signal
 from time import perf_counter
@@ -17,7 +18,8 @@ import score_runs
 from sts2rl.agents.fight_net import copy_fight_weights
 from sts2rl.model import RunNet
 from sts2rl.progress import write_page
-from sts2rl.run_training import decision_bytes, forward, learn, play_batch, split_pieces
+from sts2rl.run_stats import EliteFights, EvaluationStats
+from sts2rl.run_training import decision_bytes, forward, in_fight, learn, play_batch, split_pieces
 from sts2rl.sim import RunSim
 from train_combat import SLOTS, STEPS, WON, append, tree
 
@@ -54,27 +56,45 @@ def summary(runs):
 
 @torch.no_grad()
 def evaluate(network, seeds, device, slots):
+    def make_player(sim):
+        nonlocal stats
+        stats = EvaluationStats(sim)
+        return choose
+
     def choose(obs, active):
         rows = torch.tensor([i for i, seed in enumerate(active) if seed is not None], dtype=torch.long)
         moves = obs.moves[2].long().argmax(1)
         if len(rows):
             scores, _ = forward(network, tree(lambda x: x[rows], obs), device)
             moves[rows] = scores.argmax(1).cpu()
+        stats.record(obs, active, moves, in_fight(obs, stats.kinds))
         return moves
 
+    stats = None
     network.eval()
     try:
-        return summary(score_runs.play(seeds, lambda sim: choose, slots=slots))
+        runs = score_runs.play(seeds, make_player, slots=slots)
+        return summary(runs) | stats.summary(runs)
     finally:
         network.train()
 
 
-def save(path, network, optimizer, vocabs, done, device):
+def save(path, network, optimizer, vocabs, done, device, elite_bonus=0.):
     temp = path.with_suffix(".tmp")
     torch.save(dict(network=network.state_dict(), optimizer=optimizer.state_dict(), vocabs=vocabs,
-                    done=done, rng=torch.get_rng_state(),
+                    done=done, elite_bonus=elite_bonus, rng=torch.get_rng_state(),
                     cuda_rng=torch.cuda.get_rng_state() if device == "cuda" else None), temp)
     temp.replace(path)
+
+
+def upgrade_log(path):
+    """Give pre-bonus rows an empty final field before appending new updates."""
+    if path.exists():
+        lines = path.read_text().splitlines()
+        if lines and "elites_beaten_per_run" not in lines[0].split(","):
+            temp = path.with_suffix(".tmp")
+            temp.write_text(lines[0] + ",elites_beaten_per_run\n" + "".join(s + ",\n" for s in lines[1:]))
+            temp.replace(path)
 
 
 def start(sim, saved, device, learning_rate):
@@ -96,9 +116,9 @@ def start(sim, saved, device, learning_rate):
     return network, optimizer, vocabs
 
 
-def update(network, optimizer, sim, obs, waiting, device, warmup):
+def update(network, optimizer, sim, obs, waiting, device, warmup, elites):
     begin = perf_counter()
-    moves, ended, after, obs, forward_time = play_batch(network, sim, obs, device, waiting)
+    moves, ended, after, obs, forward_time = play_batch(network, sim, obs, device, waiting, elites)
     if waiting is None:
         print(f"{decision_bytes(moves):,} bytes per decision", flush=True)
     for r in ended:
@@ -116,7 +136,7 @@ def update(network, optimizer, sim, obs, waiting, device, warmup):
                  waiting=len(waiting.picked), eligible=len(batch.picked),
                  moves_per_second=sim.slots * STEPS / (now - begin),
                  play_seconds=played - begin - forward_time, forward_seconds=forward_time,
-                 learn_seconds=now - played)
+                 learn_seconds=now - played, elites_beaten_per_run=elites.finish(ended))
     return obs, waiting, stats
 
 
@@ -130,17 +150,22 @@ def main():
     parser.add_argument("--threads", type=int, default=1, help="CPU threads for the simulator")
     parser.add_argument("--slots", type=int, default=SLOTS)
     parser.add_argument("--warmup-updates", type=int, default=20)
+    parser.add_argument("--elite-bonus", type=float, default=0., help="extra reward for each elite fight won")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
     if min(args.slots, args.eval_runs, args.hours, args.eval_minutes) <= 0 or args.warmup_updates < 0:
         parser.error("Expected positive slots, evaluation size and times, and nonnegative warm-up")
+    if not math.isfinite(args.elite_bonus):
+        parser.error("--elite-bonus must be finite")
     args.folder.mkdir(parents=True, exist_ok=True)
     device = args.device
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
     checkpoint = args.folder / "checkpoint.pt"
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True) if checkpoint.exists() else None
+    if saved and saved.get("elite_bonus", 0.) != args.elite_bonus:
+        parser.error(f"Checkpoint requires --elite-bonus {saved.get('elite_bonus', 0.)}, got {args.elite_bonus}")
     done = saved["done"] if saved else dict(seconds=0., moves=0, runs=0, batches=0, updates=0, pieces=0,
                                            seed=args.seed, last_test=0.)
     seeds = [f"tune-{i}" for i in range(args.eval_runs)]
@@ -173,6 +198,8 @@ def main():
     try:
         with RunSim(training_seeds(done), slots=args.slots, threads=args.threads, max_decisions=3000) as sim:
             network, optimizer, vocabs = start(sim, saved, device, args.learning_rate)
+            elites = EliteFights(sim, args.elite_bonus)
+            upgrade_log(args.folder / "log.csv")
             print(f"{device}, {done['moves']} moves, next seed train-{done['seed']}", flush=True)
             show("training")
             next_save = done["seconds"] + 60
@@ -184,7 +211,7 @@ def main():
                     for group in optimizer.param_groups:
                         group["lr"] = args.learning_rate * (1 - done["seconds"] / limit)
                     warmup = done["updates"] < args.warmup_updates
-                    obs, waiting, stats = update(network, optimizer, sim, obs, waiting, device, warmup)
+                    obs, waiting, stats = update(network, optimizer, sim, obs, waiting, device, warmup, elites)
                     done["seconds"] = perf_counter() - started
                     done["moves"] += args.slots * STEPS
                     done["runs"] += stats["ended"]
@@ -196,7 +223,7 @@ def main():
                     append(args.folder / "log.csv", row)
                     if done["seconds"] >= next_save:
                         print(json.dumps({k: round(v, 3) for k, v in row.items() if v is not None}), flush=True)
-                        save(checkpoint, network, optimizer, vocabs, done, device)
+                        save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus)
                         show("training")
                         next_save = done["seconds"] + 60
                     if not stopping and done["seconds"] - done["last_test"] >= args.eval_minutes * 60:
@@ -208,7 +235,7 @@ def main():
                 if not stopping or not str(error).startswith("Sts2Bench exited"):
                     raise
             done["seconds"] = perf_counter() - started
-            save(checkpoint, network, optimizer, vocabs, done, device)
+            save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus)
         state = "stopped" if stopping else "finished"
     finally:
         show(state)

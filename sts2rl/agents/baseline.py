@@ -16,13 +16,22 @@ ELITES = ("BYGONE_EFFIGY", "BYRDONIS", "PHROG_PARASITE", "WRIGGLER", "PHANTASMAL
           "SKULKING_COLONY", "TERROR_EEL")
 
 
+def elite_ids(sim):
+    return {sim.enemy_vocab["enemy"]["MONSTER." + e] for e in ELITES}
+
+
+def menu_offsets(obs):
+    first_room = 1 + obs.cards[0].shape[1] + 6 + 3 + 8
+    return first_room, first_room + 7
+
+
 class Baseline:
     def __init__(self, sim, network, rules):
         self.net = load_fighter(sim) if network else None
         self.rules = rules  # None means random, including whether to use a potion.
         self.scores = json.loads(SCORES.read_text()) if rules else {}
         self.labels = {k: list(v) for k, v in (sim.card_vocab | sim.run_vocab).items()}
-        self.elites = {sim.enemy_vocab["enemy"]["MONSTER." + e] for e in ELITES}
+        self.elites = elite_ids(sim)
         self.neow = sim.run_vocab["event"]["EVENT.NEOW"]
         self.rng = {}
         self.bought = {}
@@ -30,8 +39,7 @@ class Baseline:
     def menu(self, obs, row, moves, positions):
         run = obs.run
         cards = obs.cards[0].shape[1]
-        first_room = 1 + cards + 6 + 3 + 8
-        first_option = first_room + 7
+        first_room, first_option = menu_offsets(obs)
         menu = {}
         for i in moves:
             p = positions[i]

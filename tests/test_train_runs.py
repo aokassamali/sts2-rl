@@ -10,19 +10,23 @@ import torch
 from torch import nn
 
 from score_runs import Run
+from sts2rl.agents.baseline import ELITES
 from sts2rl.agents.fight_net import CHECKPOINT, copy_fight_weights
 from sts2rl.loss import total_loss
 from sts2rl.model import RunNet
 from sts2rl.progress import write_page
+from sts2rl.run_stats import EliteFights, EvaluationStats
 from sts2rl.run_training import Batch, in_fight, learn, piece_credit, play_batch, split_pieces, standardize
 from sts2rl.sim import BENCH, Observation, RunResult, RunSim
 from train_combat import tree
-from train_runs import rules_rate, save, start, summary, training_seeds
+from train_runs import rules_rate, save, start, summary, training_seeds, upgrade_log
 
 
 class Script:
     """One slot. Each letter is a screen, and ends maps move numbers to outcomes."""
-    run_vocab = {"choice": dict(fight=1, card_pick=2, card_reward=3, map=4)}
+    run_vocab = {"choice": dict(fight=1, card_pick=2, card_reward=3, map=4, rest=5),
+                 "room_type": {"elite": 3}, "option_kind": {"heal": 1}}
+    enemy_vocab = {"enemy": {"MONSTER." + e: i for i, e in enumerate(ELITES, 2)}}
 
     def __init__(self, screens, floors, guesses, ends, forced=()):
         self.i = self.number = 0
@@ -43,6 +47,10 @@ class Script:
     def current(self):
         return tree(lambda t: t[self.i:self.i + 1], self.obs)
 
+    @property
+    def current_seeds(self):
+        return [str(self.number)]
+
     def step(self, move):
         i = self.i
         outcome = self.ends.get(i, 0)
@@ -52,12 +60,74 @@ class Script:
         self.i += 1
         return self.current(), [r]
 
-    def play(self, n, waiting=None):
+    def play(self, n, waiting=None, elites=None):
         def network(obs):
             return obs.moves[2].float().log(), obs.player[0][:, 0]
 
         with patch("sts2rl.run_training.STEPS", n):
-            return play_batch(network, self, self.current(), "cpu", waiting)[:3]
+            return play_batch(network, self, self.current(), "cpu", waiting, elites)[:3]
+
+
+class EliteTests(unittest.TestCase):
+    def test_helpers_and_pick_keep_fight_open(self):
+        sim = Script("FFPFFRRM", [6] * 8, [0.] * 8, {7: 2})
+        sim.obs.enemies["enemy_ids"][:5, 0] = torch.tensor([2, 2, 0, 20, 20])
+        elites = EliteFights(sim, .25)
+        moves, ended, _ = sim.play(8, elites=elites)
+        self.assertEqual(moves.reward.tolist(), [0, 0, 0, 0, .25, 0, 0, 0])
+        self.assertEqual(elites.fought["0"], 1)
+        self.assertEqual(elites.finish(ended), 1)
+
+    def test_pick_can_reveal_and_finish_the_elite(self):
+        sim = Script("FPPR", [8] * 4, [0.] * 4, {3: 2})
+        sim.obs.player[0][:, 8] = 0
+        sim.obs.enemies["enemy_ids"][1, 0] = 2
+        moves, _, _ = sim.play(4, elites=EliteFights(sim, .25))
+        self.assertEqual(moves.reward.tolist(), [0, .25, 0, 0])
+
+    def test_elite_spans_updates_and_win_on_last_step_is_not_repeated(self):
+        sim = Script("F" * 65 + "RR", [8] * 67, [0.] * 67, {66: 2})
+        sim.obs.enemies["enemy_ids"][0, 0] = 2
+        elites = EliteFights(sim, .25)
+        _, waiting = split_pieces(*sim.play(64, elites=elites))
+        self.assertEqual(waiting.reward.sum(), 0)
+        moves, ended, _ = sim.play(1, waiting, elites)
+        self.assertEqual(moves.reward[-1], .25)
+        self.assertIsNone(elites.finish(ended))
+        moves, ended, _ = sim.play(2, moves, elites)
+        self.assertEqual(moves.reward.sum(), .25)
+        self.assertEqual(elites.finish(ended), 1)
+
+    def test_automatic_travel_directly_to_another_elite(self):
+        sim = Script("FFR", [7, 8, 8], [0.] * 3, {2: 2})
+        sim.obs.enemies["enemy_ids"][:2, 0] = 2
+        elites = EliteFights(sim, .25)
+        moves, ended, _ = sim.play(3, elites=elites)
+        torch.testing.assert_close(moves.reward, torch.tensor([.27, .25, 0.]))
+        self.assertEqual(elites.finish(ended), 2)
+
+    def test_ending_the_run_is_not_leaving_the_fight(self):
+        for outcome in (1, 2, 3, 4):
+            with self.subTest(outcome=outcome):
+                sim = Script("FFR", [8, 1, 1], [0.] * 3, {0: outcome, 2: 2})
+                sim.obs.enemies["enemy_ids"][0, 0] = 2
+                elites = EliteFights(sim, .25)
+                moves, ended, _ = sim.play(3, elites=elites)
+                self.assertEqual(moves.reward.tolist(), [float(outcome == 1), 0, 0])
+                self.assertEqual(elites.finish(ended), 0)
+                self.assertFalse(elites.active)
+
+    def test_zero_preserves_moves_rewards_and_credit(self):
+        def play(track):
+            torch.manual_seed(19)
+            sim = Script("MFPRF", [6, 7, 7, 7, 8], [.1] * 5, {4: 2})
+            sim.obs.enemies["enemy_ids"][1, 0] = 2
+            moves, ended, after = sim.play(5, elites=EliteFights(sim) if track else None)
+            batch, _ = split_pieces(moves, ended, after)
+            return moves.picked, moves.reward, batch.credits, batch.targets
+
+        for before, after in zip(play(False), play(True)):
+            self.assertTrue(torch.equal(before, after))
 
 
 class PieceTests(unittest.TestCase):
@@ -234,6 +304,44 @@ class CheckpointTests(unittest.TestCase):
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_offers_count_screens_and_rests_use_the_selected_option(self):
+        sim = Script("MMMMM", [6] * 5, [0.] * 5, {})
+        obs = sim.obs
+        obs.cards = (torch.zeros(6, 2),)
+        obs.run["choice"] = torch.tensor([4, 4, 4, 5, 5, 4])
+        obs.run["room_types"] = torch.tensor([[3, 3], [3, 1], [1, 2], [3, 3], [3, 3], [3, 1]])
+        obs.run["option_kinds"] = torch.tensor([[2, 1]] * 6)
+        pos = torch.tensor([[0, p] for p in (21, 21, 20, 28, 1, 20)])
+        obs.moves = (pos, *obs.moves[1:])
+        stats = EvaluationStats(sim)
+        stats.record(obs, list("abcdef"), torch.ones(6, dtype=torch.long), torch.zeros(6, dtype=torch.bool))
+        row = stats.summary([Run(s) for s in "abcde"] + [Run("f", error="bad")])
+        self.assertEqual((row["map_choices"], row["elite_offers"], row["elites_taken"]), (3, 2, 1))
+        self.assertEqual((row["elite_offer_rate"], row["elite_take_rate"]), (2/3, .5))
+        self.assertEqual((row["rest_sites"], row["heals"], row["heal_rate"]), (2, 1, .5))
+        stats.record(obs, [None] * 4 + ["d", None], torch.ones(6, dtype=torch.long), torch.zeros(6, dtype=torch.bool))
+        self.assertEqual(stats.summary([Run("d")])["rest_sites"], 1)
+        self.assertIsNone(stats.summary([])["heal_rate"])
+
+    def test_old_page_and_appending_to_an_old_log(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            path = folder / "log.csv"
+            path.write_text("minutes,moves,fight_entropy,outside_entropy,value_loss,moves_per_second\n1,64,0,,1,4\n")
+            (folder / "tests.jsonl").write_text('{"player":"network","minutes":1,"moves":64}\n')
+
+            def page():
+                write_page(folder, "training", 60, 120, tune=dict(first="a", last="b", rules=None))
+                html = (folder / "progress.html").read_text()
+                return json.loads(html.split("const D = ", 1)[1].split(";\n", 1)[0])
+
+            self.assertIsNone(page()["log"][0]["elites_beaten_per_run"])
+            upgrade_log(path)
+            upgrade_log(path)
+            with path.open("a") as f:
+                f.write("2,128,0,,1,4,0.5\n")
+            self.assertEqual([r["elites_beaten_per_run"] for r in page()["log"]], [None, .5])
+
     def test_errors_do_not_count_as_losses(self):
         runs = [Run("a", "A", 40, floor=17, won=True), Run("b", "B", floor=7, cutoff="choices"),
                 Run("c", "B", floor=2, error="bad")]

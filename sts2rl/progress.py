@@ -10,7 +10,7 @@ def _buckets(rows, keys, count=150):
     groups = [rows[i:i + size] for i in range(0, len(rows), size)]
 
     def average(group, key):
-        values = [float(r[key]) for r in group if r[key] != ""]
+        values = [float(r[key]) for r in group if r.get(key) not in (None, "")]
         return sum(values) / len(values) if values else None
 
     return [{k: average(g, k) for k in keys} for g in groups]
@@ -23,7 +23,8 @@ def write_page(folder, state, seconds, limit, tune=None):
     tests = folder / "tests.jsonl"
     keys = ("minutes", "win_rate", "entropy")
     if tune:
-        keys = ("minutes", "fight_entropy", "outside_entropy", "value_loss", "moves_per_second")
+        keys = ("minutes", "fight_entropy", "outside_entropy", "value_loss", "moves_per_second",
+                "elites_beaten_per_run")
     data = dict(name=folder.name.replace("-", " "), state=state, seconds=seconds, limit=limit, updated=time.time(),
                 moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows, keys),
                 tests=[json.loads(line) for line in tests.read_text().splitlines()] if tests.exists() else [])
@@ -162,6 +163,9 @@ if (D.tune) {
     const points = D.log.filter(r => r[key] != null).map(r => ({x: r.minutes, y: r[key]}));
     chart(title, note, points, x => x.toFixed(digits), [], 0, Math.max(10 ** -digits, ...points.map(p => p.y)) * 1.1);
   }
+  const elites = tested("elites_beaten_per_run");
+  chart("Elites beaten per run", seeds, elites, x => x.toFixed(2), [], 0, Math.max(1, ...elites.map(p => p.y)) * 1.1);
+  practice("Elites beaten per training run", "Completed runs, excluding errors", "elites_beaten_per_run", 2);
   practice("Entropy in fights", "Includes card picks in combat", "fight_entropy", 2);
   practice("Entropy outside fights", "Map, rewards and other choices", "outside_entropy", 2);
   practice("Value error", "Mean squared error against the credit target", "value_loss", 4);
@@ -170,9 +174,11 @@ if (D.tune) {
   $("tablenote").textContent = `Latest evaluation on ${seeds}`;
   table("groups", ["Boss", "Assigned", "Reached", "Wins"], Object.entries(last?.bosses || {}).map(([name, b]) =>
     [name.toLowerCase().replaceAll("_", " "), b.assigned, b.reached, b.wins]));
-  table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Stalls", "Errors"],
+  table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Elites fought/run",
+    "Beaten/run", "Taken/offered", "Healed", "Stalls", "Errors"],
     net.map(t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
-      number(t.boss_hp), t.stalled, t.errors]));
+      number(t.boss_hp), number(t.elites_fought_per_run), number(t.elites_beaten_per_run),
+      t.elite_offers == null ? "—" : t.elites_taken + "/" + t.elite_offers, rate(t.heal_rate), t.stalled, t.errors]));
 } else {
   if (last && cards) {
     const d = 100 * (last.win_rate - cards.win_rate);
