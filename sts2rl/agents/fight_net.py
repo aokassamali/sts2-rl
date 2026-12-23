@@ -11,13 +11,32 @@ from train_combat import tree
 CHECKPOINT = Path(__file__).resolve().parents[2] / "results/training/piles/show-6/checkpoint.pt"
 
 
-def load_fighter(sim, path=CHECKPOINT):
+def _weights(sim, path):
     saved = torch.load(path, map_location="cpu", weights_only=True)
     if saved["vocabs"] != dict(cards=sim.card_vocab, enemies=sim.enemy_vocab):
         raise RuntimeError("Checkpoint and simulator card or enemy vocabularies differ")
+    return saved["network"]
+
+
+def load_fighter(sim, path=CHECKPOINT):
+    weights = _weights(sim, path)
     net = CombatNet(sim.card_vocab, sim.enemy_vocab)
-    net.load_state_dict(saved["network"])
+    net.load_state_dict(weights)
     return net.eval()
+
+
+def copy_fight_weights(network, sim, path=CHECKPOINT):
+    """Start RunNet with the fight policy and a fresh value head."""
+    fight = _weights(sim, path)
+    fresh = ("value.", "relics.", "potions.", "rooms.", "options.", "situation.", "offers.")
+    expected = {k for k in network.state_dict() if not k.startswith(fresh)}
+    weights = {k: v for k, v in fight.items() if not k.startswith("value.")}
+    if expected != weights.keys():
+        raise RuntimeError(f"Unmatched fight weights: {sorted(expected ^ weights.keys())}")
+    # A card offered for removal starts like a card for sale.
+    zone = weights["zone.weight"]
+    weights["zone.weight"] = torch.cat((zone, zone[2:3]))
+    network.load_state_dict(network.state_dict() | weights)
 
 
 @torch.inference_mode()

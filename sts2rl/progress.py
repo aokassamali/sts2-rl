@@ -4,24 +4,34 @@ import json
 import time
 
 
-def _buckets(rows, count=150):
+def _buckets(rows, keys, count=150):
     """Average neighboring log rows so a long run stays readable."""
     size = max(1, -(-len(rows) // count))
     groups = [rows[i:i + size] for i in range(0, len(rows), size)]
-    return [{k: sum(float(r[k]) for r in g) / len(g) for k in ("minutes", "win_rate", "entropy")}
-            for g in groups]
+
+    def average(group, key):
+        values = [float(r[key]) for r in group if r[key] != ""]
+        return sum(values) / len(values) if values else None
+
+    return [{k: average(g, k) for k in keys} for g in groups]
 
 
-def write_page(folder, state, seconds, limit):
+def write_page(folder, state, seconds, limit, tune=None):
     """state is training, testing, finished, stopped or crashed."""
     log = folder / "log.csv"
     rows = list(csv.DictReader(log.read_text().splitlines())) if log.exists() else []
     tests = folder / "tests.jsonl"
+    keys = ("minutes", "win_rate", "entropy")
+    if tune:
+        keys = ("minutes", "fight_entropy", "outside_entropy", "value_loss", "moves_per_second")
     data = dict(name=folder.name.replace("-", " "), state=state, seconds=seconds, limit=limit, updated=time.time(),
-                moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows),
+                moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows, keys),
                 tests=[json.loads(line) for line in tests.read_text().splitlines()] if tests.exists() else [])
+    if tune:
+        data["tune"] = tune
     page = folder / "progress.tmp"
-    page.write_text(PAGE.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")), encoding="utf-8")
+    template = PAGE.replace("Fight training", "Act 1 training") if tune else PAGE
+    page.write_text(template.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")), encoding="utf-8")
     page.replace(folder / "progress.html")
 
 
@@ -68,7 +78,7 @@ th:first-child, td:first-child { text-align: left; }
   <div class="meter"><div id="meter"></div></div>
   <div class="tiles" id="tiles"></div>
   <div class="grid" id="charts"></div>
-  <div class="card" style="margin-top:16px"><h2>Win rate by enemy group</h2>
+  <div class="card" style="margin-top:16px"><h2 id="groupTitle">Win rate by enemy group</h2>
     <p class="muted" id="tablenote"></p><div class="scroll"><table id="groups"></table></div></div>
   <div class="card" style="margin-top:16px"><h2>Every test so far</h2>
     <div class="scroll"><table id="tests"></table></div></div>
@@ -97,13 +107,6 @@ function tile(label, value, note, hero) {
   const c = el("div", null, "card" + (hero ? " hero" : ""));
   c.append(el("div", label, "muted"), el("div", value, "value"), el("p", note, "muted")); $("tiles").append(c);
 }
-if (last && cards) {
-  const d = 100 * (last.win_rate - cards.win_rate);
-  tile("Test fights won", pct(last.win_rate), `${d < 0 ? "−" : "+"}${Math.abs(d).toFixed(1)} points vs. playing random cards`, true);
-  tile("HP left after a win", last.hp_when_won.toFixed(1), `Random cards: ${cards.hp_when_won.toFixed(1)} of 80`);
-}
-tile("Moves played", compact(D.moves), "While training");
-
 function chart(title, note, points, fmt, refs, lo, hi) {
   const card = el("div", null, "card"); card.append(el("h2", title), el("p", note, "muted")); $("charts").append(card);
   if (!points.length) { card.append(el("p", "No data yet.", "muted")); return; }
@@ -135,24 +138,65 @@ function chart(title, note, points, fmt, refs, lo, hi) {
   s.addEventListener("pointerleave", hide); s.addEventListener("focus", () => show(at)); s.addEventListener("blur", hide);
   s.addEventListener("keydown", ev => { const d = {ArrowLeft: -1, ArrowRight: 1}[ev.key]; if (d) { ev.preventDefault(); show(Math.min(points.length - 1, Math.max(0, at + d))); } });
 }
-const whole = (x, tick) => tick ? Math.round(100 * x) + "%" : pct(x);
-const refs = [cards && {name: "Random cards", y: cards.win_rate}, random && {name: "Random moves", y: random.win_rate}].filter(Boolean);
-chart("Test fights won", "Fights it never trains on, playing its favorite move", net.map(t => ({x: t.minutes, y: t.win_rate})), whole, refs, 0, 1);
-chart("HP left after a win", "Same test fights, out of 80", net.map(t => ({x: t.minutes, y: t.hp_when_won})), x => x.toFixed(0),
-  cards ? [{name: "Random cards", y: cards.hp_when_won}] : [], 0, 80);
-chart("Practice fights won", "Lower than the tests, because it still tries things here", D.log.map(r => ({x: r.minutes, y: r.win_rate})), whole, [], 0, 1);
-chart("How unsure it is", "Entropy. It should fall slowly, not drop straight to 0", D.log.map(r => ({x: r.minutes, y: r.entropy})), x => x.toFixed(2), [], 0, 1.6);
-
 function table(id, head, rows) { const h = el("tr"); head.forEach(t => h.append(el("th", t)));
   $(id).append(h, ...rows.map(r => { const tr = el("tr"); r.forEach(t => tr.append(el("td", t))); return tr; })); }
-if (last && cards) {
-  $("tablenote").textContent = "Latest test, hardest groups first. Each group is a small sample, so expect a few points of noise.";
-  table("groups", ["Enemy group", "Random cards", "Network", "Change"], Object.keys(last.groups).sort((a, b) => last.groups[a] - last.groups[b]).map(g => {
-    const d = 100 * (last.groups[g] - cards.groups[g]);
-    return [g.toLowerCase().replaceAll("_", " "), whole(cards.groups[g], true), whole(last.groups[g], true), (Math.abs(d) < 0.5 ? "" : d < 0 ? "−" : "+") + Math.abs(d).toFixed(0)]; }));
+const whole = (x, tick) => tick ? Math.round(100 * x) + "%" : pct(x);
+if (D.tune) {
+  const {first, last: end, rules} = D.tune;
+  const seeds = first === end ? first : `${first} through ${end}`;
+  const note = rules == null ? "No saved rules score for these seeds" : `Rules player cleared ${pct(rules)}`;
+  const refs = rules == null ? [] : [{name: "Rules", y: rules}];
+  const tested = key => net.filter(t => t[key] != null).map(t => ({x: t.minutes, y: t[key]}));
+  const number = n => n == null ? "—" : n.toFixed(1);
+  const rate = n => n == null ? "—" : pct(n);
+  tile("Act 1 clears", rate(last?.clear_rate), note, true);
+  tile("Reached the boss", rate(last?.reached), seeds);
+  tile("HP at the boss", number(last?.boss_hp), "Average on arrival");
+  tile("Choices played", compact(D.moves), "While training");
+  chart("Act 1 clears", `${seeds}, favorite move. ${note}.`, tested("clear_rate"), whole, refs, 0, 1);
+  chart("Reached the boss", seeds, tested("reached"), whole, [], 0, 1);
+  chart("Mean floor", seeds, tested("floor"), number, [], 1, 17);
+  chart("HP at the boss", "Among runs reaching the boss", tested("boss_hp"), number, [], 0,
+    Math.max(80, ...net.map(t => t.boss_hp)));
+  function practice(title, note, key, digits) {
+    const points = D.log.filter(r => r[key] != null).map(r => ({x: r.minutes, y: r[key]}));
+    chart(title, note, points, x => x.toFixed(digits), [], 0, Math.max(10 ** -digits, ...points.map(p => p.y)) * 1.1);
+  }
+  practice("Entropy in fights", "Includes card picks in combat", "fight_entropy", 2);
+  practice("Entropy outside fights", "Map, rewards and other choices", "outside_entropy", 2);
+  practice("Value error", "Mean squared error against the credit target", "value_loss", 4);
+  practice("Choices per second", "Includes time spent learning", "moves_per_second", 0);
+  $("groupTitle").textContent = "Wins by boss";
+  $("tablenote").textContent = `Latest evaluation on ${seeds}`;
+  table("groups", ["Boss", "Assigned", "Reached", "Wins"], Object.entries(last?.bosses || {}).map(([name, b]) =>
+    [name.toLowerCase().replaceAll("_", " "), b.assigned, b.reached, b.wins]));
+  table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Stalls", "Errors"],
+    net.map(t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
+      number(t.boss_hp), t.stalled, t.errors]));
+} else {
+  if (last && cards) {
+    const d = 100 * (last.win_rate - cards.win_rate);
+    tile("Test fights won", pct(last.win_rate), `${d < 0 ? "−" : "+"}${Math.abs(d).toFixed(1)} points vs. playing random cards`, true);
+    tile("HP left after a win", last.hp_when_won.toFixed(1), `Random cards: ${cards.hp_when_won.toFixed(1)} of 80`);
+  }
+  tile("Moves played", compact(D.moves), "While training");
+
+  const refs = [cards && {name: "Random cards", y: cards.win_rate}, random && {name: "Random moves", y: random.win_rate}].filter(Boolean);
+  chart("Test fights won", "Fights it never trains on, playing its favorite move", net.map(t => ({x: t.minutes, y: t.win_rate})), whole, refs, 0, 1);
+  chart("HP left after a win", "Same test fights, out of 80", net.map(t => ({x: t.minutes, y: t.hp_when_won})), x => x.toFixed(0),
+    cards ? [{name: "Random cards", y: cards.hp_when_won}] : [], 0, 80);
+  chart("Practice fights won", "Lower than the tests, because it still tries things here", D.log.map(r => ({x: r.minutes, y: r.win_rate})), whole, [], 0, 1);
+  chart("How unsure it is", "Entropy. It should fall slowly, not drop straight to 0", D.log.map(r => ({x: r.minutes, y: r.entropy})), x => x.toFixed(2), [], 0, 1.6);
+
+  if (last && cards) {
+    $("tablenote").textContent = "Latest test, hardest groups first. Each group is a small sample, so expect a few points of noise.";
+    table("groups", ["Enemy group", "Random cards", "Network", "Change"], Object.keys(last.groups).sort((a, b) => last.groups[a] - last.groups[b]).map(g => {
+      const d = 100 * (last.groups[g] - cards.groups[g]);
+      return [g.toLowerCase().replaceAll("_", " "), whole(cards.groups[g], true), whole(last.groups[g], true), (Math.abs(d) < 0.5 ? "" : d < 0 ? "−" : "+") + Math.abs(d).toFixed(0)]; }));
+  }
+  table("tests", ["Player", "Trained for", "Moves", "Won", "HP left after a win", "Average reward"],
+    D.tests.map(t => [t.player, span(t.minutes * 60), compact(t.moves), pct(t.win_rate), t.hp_when_won.toFixed(1), t.reward.toFixed(2)]));
 }
-table("tests", ["Player", "Trained for", "Moves", "Won", "HP left after a win", "Average reward"],
-  D.tests.map(t => [t.player, span(t.minutes * 60), compact(t.moves), pct(t.win_rate), t.hp_when_won.toFixed(1), t.reward.toFixed(2)]));
 </script>
 </html>
 """
