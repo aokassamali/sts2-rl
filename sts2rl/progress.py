@@ -24,14 +24,17 @@ def write_page(folder, state, seconds, limit, tune=None):
     keys = ("minutes", "win_rate", "entropy")
     if tune:
         keys = ("minutes", "fight_entropy", "outside_entropy", "value_loss", "moves_per_second",
-                "elites_beaten_per_run")
+                "elites_beaten_per_run", "ended", "wins", "errors")
     data = dict(name=folder.name.replace("-", " "), state=state, seconds=seconds, limit=limit, updated=time.time(),
                 moves=int(rows[-1]["moves"]) if rows else 0, log=_buckets(rows, keys),
                 tests=[json.loads(line) for line in tests.read_text().splitlines()] if tests.exists() else [])
     if tune:
         data["tune"] = tune
     page = folder / "progress.tmp"
-    template = PAGE.replace("Fight training", "Act 1 training") if tune else PAGE
+    template = PAGE
+    if tune:
+        acts = tune.get("acts", 1)
+        template = PAGE.replace("Fight training", "Act 1 training" if acts == 1 else f"Acts 1–{acts} training")
     page.write_text(template.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")), encoding="utf-8")
     page.replace(folder / "progress.html")
 
@@ -143,42 +146,65 @@ function table(id, head, rows) { const h = el("tr"); head.forEach(t => h.append(
   $(id).append(h, ...rows.map(r => { const tr = el("tr"); r.forEach(t => tr.append(el("td", t))); return tr; })); }
 const whole = (x, tick) => tick ? Math.round(100 * x) + "%" : pct(x);
 if (D.tune) {
-  const {first, last: end, rules} = D.tune;
+  const {first, last: end, rules, acts = 1} = D.tune;
   const seeds = first === end ? first : `${first} through ${end}`;
-  const note = rules == null ? "No saved rules score for these seeds" : `Rules player cleared ${pct(rules)}`;
-  const refs = rules == null ? [] : [{name: "Rules", y: rules}];
   const tested = key => net.filter(t => t[key] != null).map(t => ({x: t.minutes, y: t[key]}));
   const number = n => n == null ? "—" : n.toFixed(1);
   const rate = n => n == null ? "—" : pct(n);
-  tile("Act 1 clears", rate(last?.clear_rate), note, true);
-  tile("Reached the boss", rate(last?.reached), seeds);
-  tile("HP at the boss", number(last?.boss_hp), "Average on arrival");
-  tile("Choices played", compact(D.moves), "While training");
-  chart("Act 1 clears", `${seeds}, favorite move. ${note}.`, tested("clear_rate"), whole, refs, 0, 1);
-  chart("Reached the boss", seeds, tested("reached"), whole, [], 0, 1);
-  chart("Mean floor", seeds, tested("floor"), number, [], 1, 17);
-  chart("HP at the boss", "Among runs reaching the boss", tested("boss_hp"), number, [], 0,
-    Math.max(80, ...net.map(t => t.boss_hp)));
+  $("tablenote").textContent = `Latest evaluation on ${seeds}`;
+  if (acts === 1) {
+    const note = rules == null ? "No saved rules score for these seeds" : `Rules player cleared ${pct(rules)}`;
+    const refs = rules == null ? [] : [{name: "Rules", y: rules}];
+    tile("Act 1 clears", rate(last?.clear_rate), note, true);
+    tile("Reached the boss", rate(last?.reached), seeds);
+    tile("HP at the boss", number(last?.boss_hp), "Average on arrival");
+    tile("Choices played", compact(D.moves), "While training");
+    chart("Act 1 clears", `${seeds}, favorite move. ${note}.`, tested("clear_rate"), whole, refs, 0, 1);
+    chart("Reached the boss", seeds, tested("reached"), whole, [], 0, 1);
+    chart("Mean floor", seeds, tested("floor"), number, [], 1, 17);
+    chart("HP at the boss", "Among runs reaching the boss", tested("boss_hp"), number, [], 0,
+      Math.max(80, ...net.map(t => t.boss_hp)));
+    const elites = tested("elites_beaten_per_run");
+    chart("Elites beaten per run", seeds, elites, x => x.toFixed(2), [], 0, Math.max(1, ...elites.map(p => p.y)) * 1.1);
+    $("groupTitle").textContent = "Wins by boss";
+    table("groups", ["Boss", "Assigned", "Reached", "Wins"], Object.entries(last?.bosses || {}).map(([name, b]) =>
+      [name.toLowerCase().replaceAll("_", " "), b.assigned, b.reached, b.wins]));
+    table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Elites fought/run",
+      "Beaten/run", "Taken/offered", "Healed", "Stalls", "Errors"],
+      net.map(t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
+        number(t.boss_hp), number(t.elites_fought_per_run), number(t.elites_beaten_per_run),
+        t.elite_offers == null ? "—" : t.elites_taken + "/" + t.elite_offers, rate(t.heal_rate), t.stalled, t.errors]));
+  } else {
+    const earlier = Array.from({length: acts - 1}, (_, i) => i);
+    tile("Win rate", rate(last?.win_rate), seeds, true);
+    for (const i of earlier) tile(`Act ${i+1} clears`, rate(last?.acts[i].clear_rate), seeds);
+    tile("Choices played", compact(D.moves), "While training");
+    chart(`Wins (Act ${acts} clears)`, seeds, tested("win_rate"), whole, [], 0, 1);
+    for (const i of earlier) {
+      const points = net.filter(t => t.acts[i].clear_rate != null).map(t => ({x: t.minutes, y: t.acts[i].clear_rate}));
+      chart(`Act ${i+1} clears`, seeds, points, whole, [], 0, 1);
+    }
+    chart("Mean floor", seeds, tested("floor"), number, [], 1, 17 * acts);
+    $("groupTitle").textContent = "Progress by act";
+    table("groups", ["Act", "Entered", "Reached boss", "Cleared", "Elites fought/entry", "Beaten/entry",
+      "Taken/offered", "Healed"], (last?.acts || []).map(a => [a.act, rate(a.reached), rate(a.reached_boss),
+        rate(a.clear_rate), number(a.elites_fought_per_run), number(a.elites_beaten_per_run),
+        a.elites_taken + "/" + a.elite_offers, rate(a.heal_rate)]));
+    table("tests", ["Trained for", "Choices", ...earlier.map(i => `Act ${i+1} clears`), "Wins", "Floor", "Stalls", "Errors"],
+      net.map(t => [span(t.minutes * 60), compact(t.moves), ...earlier.map(i => rate(t.acts[i].clear_rate)),
+        rate(t.win_rate), number(t.floor), t.stalled, t.errors]));
+  }
+  const won = D.log.filter(r => r.ended > r.errors).map(r => ({x: r.minutes, y: r.wins / (r.ended - r.errors)}));
+  chart(acts === 1 ? "Practice clears" : "Practice wins", "Completed runs, excluding errors", won, whole, [], 0, 1);
   function practice(title, note, key, digits) {
     const points = D.log.filter(r => r[key] != null).map(r => ({x: r.minutes, y: r[key]}));
     chart(title, note, points, x => x.toFixed(digits), [], 0, Math.max(10 ** -digits, ...points.map(p => p.y)) * 1.1);
   }
-  const elites = tested("elites_beaten_per_run");
-  chart("Elites beaten per run", seeds, elites, x => x.toFixed(2), [], 0, Math.max(1, ...elites.map(p => p.y)) * 1.1);
   practice("Elites beaten per training run", "Completed runs, excluding errors", "elites_beaten_per_run", 2);
   practice("Entropy in fights", "Includes card picks in combat", "fight_entropy", 2);
   practice("Entropy outside fights", "Map, rewards and other choices", "outside_entropy", 2);
   practice("Value error", "Mean squared error against the credit target", "value_loss", 4);
   practice("Choices per second", "Includes time spent learning", "moves_per_second", 0);
-  $("groupTitle").textContent = "Wins by boss";
-  $("tablenote").textContent = `Latest evaluation on ${seeds}`;
-  table("groups", ["Boss", "Assigned", "Reached", "Wins"], Object.entries(last?.bosses || {}).map(([name, b]) =>
-    [name.toLowerCase().replaceAll("_", " "), b.assigned, b.reached, b.wins]));
-  table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Elites fought/run",
-    "Beaten/run", "Taken/offered", "Healed", "Stalls", "Errors"],
-    net.map(t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
-      number(t.boss_hp), number(t.elites_fought_per_run), number(t.elites_beaten_per_run),
-      t.elite_offers == null ? "—" : t.elites_taken + "/" + t.elite_offers, rate(t.heal_rate), t.stalled, t.errors]));
 } else {
   if (last && cards) {
     const d = 100 * (last.win_rate - cards.win_rate);

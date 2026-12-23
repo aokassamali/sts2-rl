@@ -1,4 +1,4 @@
-"""Train RunNet on Act 1 and measure clears on the tune seeds.
+"""Train RunNet on one to three acts and measure wins on the tune seeds.
 
     .venv-sts2/bin/python train_runs.py results/training/runs --hours 6 --device cuda
 
@@ -9,6 +9,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import resource
 import signal
 from time import perf_counter
 
@@ -39,26 +40,38 @@ def rules_rate(seeds, path=score_runs.OUTPUT / "tune-chosen.json"):
             return sum(runs[s]["won"] for s in seeds) / len(seeds)
 
 
-def summary(runs):
+def summary(runs, stats=None, acts=1):
     good = [r for r in runs if not r.error]
+    n = len(good)
+    result = dict(runs=n, errors=len(runs) - n, stalled=sum(bool(r.cutoff) for r in good),
+                  floor=sum(r.floor for r in good) / n if n else None)
+    wins = sum(r.won for r in good) / n if n else None
+    if acts > 1:
+        rows = []
+        for act in range(1, acts + 1):
+            reached = sum(r.act >= act for r in good)
+            boss = sum(r.bosses_beaten >= act or (r.seed, act) in stats.at_boss for r in good)
+            beaten = sum(r.bosses_beaten >= act for r in good)
+            rows.append(dict(act=act, reached=reached / n if n else None, reached_boss=boss / n if n else None,
+                             clear_rate=beaten / n if n else None, **stats.summary(good, act)))
+        return dict(**result, win_rate=wins, acts=rows)
+
     hp = [r.boss_hp for r in good if r.boss_hp is not None]
     bosses = {}
     for boss in sorted({r.boss for r in good}):
         assigned = [r for r in good if r.boss == boss]
         bosses[boss] = dict(assigned=len(assigned), reached=sum(r.boss_hp is not None for r in assigned),
                             wins=sum(r.won for r in assigned))
-    n = len(good)
-    return dict(runs=n, errors=len(runs) - n, stalled=sum(bool(r.cutoff) for r in good),
-                clear_rate=sum(r.won for r in good) / n if n else None,
-                reached=len(hp) / n if n else None, floor=sum(r.floor for r in good) / n if n else None,
-                boss_hp=sum(hp) / len(hp) if hp else None, bosses=bosses)
+    return dict(**result, clear_rate=wins, reached=len(hp) / n if n else None,
+                boss_hp=sum(hp) / len(hp) if hp else None, bosses=bosses,
+                **(stats.summary(good) if stats else {}))
 
 
 @torch.no_grad()
-def evaluate(network, seeds, device, slots):
+def evaluate(network, seeds, device, slots, acts=1):
     def make_player(sim):
         nonlocal stats
-        stats = EvaluationStats(sim)
+        stats = EvaluationStats(sim, acts)
         return choose
 
     def choose(obs, active):
@@ -73,16 +86,16 @@ def evaluate(network, seeds, device, slots):
     stats = None
     network.eval()
     try:
-        runs = score_runs.play(seeds, make_player, slots=slots)
-        return summary(runs) | stats.summary(runs)
+        runs = score_runs.play(seeds, make_player, slots=slots, acts=acts)
+        return summary(runs, stats, acts)
     finally:
         network.train()
 
 
-def save(path, network, optimizer, vocabs, done, device, elite_bonus=0.):
+def save(path, network, optimizer, vocabs, done, device, elite_bonus=0., acts=1):
     temp = path.with_suffix(".tmp")
     torch.save(dict(network=network.state_dict(), optimizer=optimizer.state_dict(), vocabs=vocabs,
-                    done=done, elite_bonus=elite_bonus, rng=torch.get_rng_state(),
+                    done=done, elite_bonus=elite_bonus, acts=acts, rng=torch.get_rng_state(),
                     cuda_rng=torch.cuda.get_rng_state() if device == "cuda" else None), temp)
     temp.replace(path)
 
@@ -97,7 +110,25 @@ def upgrade_log(path):
             temp.replace(path)
 
 
-def start(sim, saved, device, learning_rate):
+def copy_run_weights(network, vocabs, path):
+    """Start a new policy from a run checkpoint. Encounter IDs are one-based."""
+    source = torch.load(path, map_location="cpu", weights_only=True)
+    old = source["vocabs"]
+    count = len(old["encounters"])
+    if old != (vocabs | {"encounters": vocabs["encounters"][:count]}):
+        raise RuntimeError("Starting checkpoint and RunSim vocabularies differ")
+    fresh = network.state_dict()
+    policy = {k: v for k, v in source["network"].items() if not k.startswith("value.")}
+    value = {k: v for k, v in fresh.items() if k.startswith("value.")}
+    boss = "situation.boss.weight"
+    extra = fresh[boss][count + 1:]
+    policy[boss] = torch.cat((policy[boss], extra))
+    network.load_state_dict(policy | value)
+    print(f"Copied all policy weights from {path} by name, including {count} encounters. "
+          f"Fresh: {len(extra)} new encounter rows, value head and optimizer.", flush=True)
+
+
+def start(sim, saved, device, learning_rate, source=None):
     vocabs = dict(cards=sim.card_vocab, enemies=sim.enemy_vocab, run=sim.run_vocab, encounters=sim.encounters)
     network = RunNet(sim.card_vocab, sim.enemy_vocab, sim.run_vocab, len(sim.encounters))
     if saved:
@@ -107,6 +138,8 @@ def start(sim, saved, device, learning_rate):
         torch.set_rng_state(saved["rng"])
         if device == "cuda" and saved["cuda_rng"] is not None:
             torch.cuda.set_rng_state(saved["cuda_rng"])
+    elif source is not None:
+        copy_run_weights(network, vocabs, source)
     else:
         copy_fight_weights(network, sim)
     network.to(device)
@@ -116,9 +149,9 @@ def start(sim, saved, device, learning_rate):
     return network, optimizer, vocabs
 
 
-def update(network, optimizer, sim, obs, waiting, device, warmup, elites):
+def update(network, optimizer, sim, obs, waiting, device, warmup, elites, bosses, acts):
     begin = perf_counter()
-    moves, ended, after, obs, forward_time = play_batch(network, sim, obs, device, waiting, elites)
+    moves, ended, after, obs, forward_time = play_batch(network, sim, obs, device, bosses, waiting, elites)
     if waiting is None:
         print(f"{decision_bytes(moves):,} bytes per decision", flush=True)
     for r in ended:
@@ -137,12 +170,17 @@ def update(network, optimizer, sim, obs, waiting, device, warmup, elites):
                  moves_per_second=sim.slots * STEPS / (now - begin),
                  play_seconds=played - begin - forward_time, forward_seconds=forward_time,
                  learn_seconds=now - played, elites_beaten_per_run=elites.finish(ended))
+    if acts > 1:
+        for act in range(1, acts + 1):
+            stats[f"ended_act_{act}"] = sum(r.act == act for r in ended)
     return obs, waiting, stats
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--acts", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--start", type=Path, metavar="CHECKPOINT", help="start a new run from this RunNet policy")
     parser.add_argument("--hours", type=float, default=6)
     parser.add_argument("--eval-minutes", type=float, default=15)
     parser.add_argument("--eval-runs", type=int, default=200)
@@ -164,12 +202,14 @@ def main():
     torch.manual_seed(args.seed)
     checkpoint = args.folder / "checkpoint.pt"
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True) if checkpoint.exists() else None
+    if saved and saved.get("acts", 1) != args.acts:
+        parser.error(f"Checkpoint requires --acts {saved.get('acts', 1)}, got {args.acts}")
     if saved and saved.get("elite_bonus", 0.) != args.elite_bonus:
         parser.error(f"Checkpoint requires --elite-bonus {saved.get('elite_bonus', 0.)}, got {args.elite_bonus}")
     done = saved["done"] if saved else dict(seconds=0., moves=0, runs=0, batches=0, updates=0, pieces=0,
                                            seed=args.seed, last_test=0.)
     seeds = [f"tune-{i}" for i in range(args.eval_runs)]
-    tune = dict(first=seeds[0], last=seeds[-1], rules=rules_rate(seeds))
+    tune = dict(first=seeds[0], last=seeds[-1], acts=args.acts, rules=rules_rate(seeds) if args.acts == 1 else None)
     limit = args.hours * 3600
     started = perf_counter() - done["seconds"]
     stopping = []
@@ -185,7 +225,7 @@ def main():
 
     def test(player="network"):
         show("testing")
-        result = evaluate(network, seeds, device, args.slots)
+        result = evaluate(network, seeds, device, args.slots, args.acts)
         minutes = 0. if player == "untrained" else done["seconds"] / 60
         row = dict(player=player, minutes=minutes, moves=done["moves"], **result)
         print("test", json.dumps(row), flush=True)
@@ -196,9 +236,11 @@ def main():
 
     state = "crashed"
     try:
-        with RunSim(training_seeds(done), slots=args.slots, threads=args.threads, max_decisions=3000) as sim:
-            network, optimizer, vocabs = start(sim, saved, device, args.learning_rate)
-            elites = EliteFights(sim, args.elite_bonus)
+        with RunSim(training_seeds(done), slots=args.slots, threads=args.threads, max_decisions=3000,
+                    acts=args.acts) as sim:
+            network, optimizer, vocabs = start(sim, saved, device, args.learning_rate, args.start)
+            bosses = [0] * args.slots
+            elites = EliteFights(sim, args.elite_bonus, args.acts)
             upgrade_log(args.folder / "log.csv")
             print(f"{device}, {done['moves']} moves, next seed train-{done['seed']}", flush=True)
             show("training")
@@ -211,7 +253,8 @@ def main():
                     for group in optimizer.param_groups:
                         group["lr"] = args.learning_rate * (1 - done["seconds"] / limit)
                     warmup = done["updates"] < args.warmup_updates
-                    obs, waiting, stats = update(network, optimizer, sim, obs, waiting, device, warmup, elites)
+                    obs, waiting, stats = update(network, optimizer, sim, obs, waiting, device, warmup,
+                                                 elites, bosses, args.acts)
                     done["seconds"] = perf_counter() - started
                     done["moves"] += args.slots * STEPS
                     done["runs"] += stats["ended"]
@@ -223,7 +266,7 @@ def main():
                     append(args.folder / "log.csv", row)
                     if done["seconds"] >= next_save:
                         print(json.dumps({k: round(v, 3) for k, v in row.items() if v is not None}), flush=True)
-                        save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus)
+                        save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, args.acts)
                         show("training")
                         next_save = done["seconds"] + 60
                     if not stopping and done["seconds"] - done["last_test"] >= args.eval_minutes * 60:
@@ -235,12 +278,13 @@ def main():
                 if not stopping or not str(error).startswith("Sts2Bench exited"):
                     raise
             done["seconds"] = perf_counter() - started
-            save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus)
+            save(checkpoint, network, optimizer, vocabs, done, device, args.elite_bonus, args.acts)
         state = "stopped" if stopping else "finished"
     finally:
         show(state)
         peak = torch.cuda.max_memory_allocated() if device == "cuda" else 0
-        print(f"{state}, peak GPU memory {peak / 2**20:.1f} MiB", flush=True)
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        print(f"{state}, peak GPU memory {peak / 2**20:.1f} MiB, trainer peak RSS {rss / 1024:.1f} MiB", flush=True)
 
 
 if __name__ == "__main__":

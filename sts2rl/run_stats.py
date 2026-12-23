@@ -1,12 +1,23 @@
-"""Count observable Act 1 fights and decisions by seed."""
+"""Count observable fights and decisions by seed and act."""
 from collections import Counter
 
 from sts2rl.agents.baseline import elite_ids, menu_offsets
 
 
+# HiveEncounters.BatchA and GloryEncounters.BatchA/B. The rules player stays Act 1 only.
+LATER_ELITES = ("DECIMILLIPEDE_SEGMENT_FRONT", "DECIMILLIPEDE_SEGMENT_MIDDLE",
+                "DECIMILLIPEDE_SEGMENT_BACK", "ENTOMANCER", "INFESTED_PRISM",
+                "FLAIL_KNIGHT", "SPECTRAL_KNIGHT", "MAGI_KNIGHT", "MECHA_KNIGHT", "SOUL_NEXUS")
+
+
 class EliteFights:
-    def __init__(self, sim, bonus=0.):
-        self.ids = elite_ids(sim)
+    def __init__(self, sim, bonus=0., acts=1):
+        monsters = sim.enemy_vocab["enemy"]
+        self.ids = elite_ids(sim) | {monsters["MONSTER." + e] for e in LATER_ELITES}
+        if acts > 1:
+            # Wrigglers also open Dense Vegetation. Phrog already keeps its helpers
+            # in the active fight. Preserve the original Act 1 bonus on old runs.
+            self.ids.remove(monsters["MONSTER.WRIGGLER"])
         self.bonus = bonus
         self.active = {}  # seed -> floor, even if only helpers are left
         self.fought = Counter()
@@ -42,16 +53,21 @@ class EliteFights:
 
 
 class EvaluationStats:
-    def __init__(self, sim):
-        self.elites = EliteFights(sim)
+    def __init__(self, sim, acts=1):
+        self.elites = EliteFights(sim, acts=acts)
         self.kinds = sim.run_vocab["choice"]
         self.elite = sim.run_vocab["room_type"]["elite"]
         self.heal = sim.run_vocab["option_kind"]["heal"]
+        self.at_boss = set()
         self.maps, self.offers, self.taken = Counter(), Counter(), Counter()
         self.rests, self.heals = set(), set()
 
     def record(self, obs, seeds, moves, fighting):
+        seeds = [(s, a) if s is not None else None for s, a in zip(seeds, obs.run["act"].tolist())]
         self.elites.observe(obs, seeds, fighting)
+        # Only the boss has no next rooms. Floors can vary with the map.
+        at_boss = fighting & ~obs.run["room_types"].any(1)
+        self.at_boss.update(seeds[i] for i in at_boss.nonzero().flatten().tolist())
         room, option = menu_offsets(obs)
         for i, kind in enumerate(obs.run["choice"].tolist()):
             seed = seeds[i]
@@ -73,8 +89,8 @@ class EvaluationStats:
                 if pos >= option and int(obs.run["option_kinds"][i, pos - option]) == self.heal:
                     self.heals.add(site)
 
-    def summary(self, runs):
-        seeds = {r.seed for r in runs if not r.error}
+    def summary(self, runs, act=1):
+        seeds = {(r.seed, act) for r in runs if not r.error and (act == 1 or r.act >= act)}
 
         def total(counts):
             return sum(counts[s] for s in seeds)

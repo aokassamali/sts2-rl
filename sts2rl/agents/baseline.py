@@ -21,8 +21,9 @@ def elite_ids(sim):
 
 
 def menu_offsets(obs):
-    first_room = 1 + obs.cards[0].shape[1] + 6 + 3 + 8
-    return first_room, first_room + 7
+    enemies = obs.enemies["enemy_ids"].shape[1]
+    first_room = 1 + obs.cards[0].shape[1] + enemies + 3 + obs.run["potion_ids"].shape[1]
+    return first_room, first_room + obs.run["room_types"].shape[1]
 
 
 class Baseline:

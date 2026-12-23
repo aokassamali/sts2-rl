@@ -39,12 +39,19 @@ class Run:
     error: str | None = None
 
 
-def play(seeds, make_player, slots=64, max_decisions=3000, max_rounds=150):
+@dataclass
+class FullRun(Run):
+    act: int = 1
+    bosses_beaten: int = 0
+
+
+def play(seeds, make_player, slots=64, max_decisions=3000, max_rounds=150, acts=1):
     """make_player(sim) returns a callable (observation, active seeds) -> move per slot."""
-    runs = {s: Run(s) for s in seeds}
+    result = FullRun if acts > 1 else Run
+    runs = {s: result(s) for s in seeds}
     if len(runs) != len(seeds):
         raise ValueError("Expected distinct seeds")
-    with RunSim(seeds, slots=min(len(seeds), slots), max_decisions=max_decisions) as sim:
+    with RunSim(seeds, slots=min(len(seeds), slots), max_decisions=max_decisions, acts=acts) as sim:
         choose = make_player(sim)
         monsters = [s.removeprefix("MONSTER.") for s in sim.enemy_vocab["enemy"]]
         events = list(sim.run_vocab["event"])
@@ -91,6 +98,8 @@ def play(seeds, make_player, slots=64, max_decisions=3000, max_rounds=150):
                 run = runs[r.seed]
                 if run.cutoff:
                     continue
+                if acts > 1:
+                    run.act, run.bosses_beaten = r.act, r.bosses_beaten
                 run.decisions = r.decisions
                 if not r.ended:
                     continue
