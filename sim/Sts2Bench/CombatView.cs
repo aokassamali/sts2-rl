@@ -99,15 +99,19 @@ sealed class CombatView
         var candidates = choice.Request.Candidates.Where(c => !hand.Contains(c));
         if (!runs) return candidates.OrderBy(Preview.Read);
 
-        // Keep the first unpicked copy of each face, or a picked one if none remain.
-        var copies = new SortedDictionary<Catalog.Face, CardModel>();
+        // Enchantments can differ even when previews match (e.g. Spiral).
+        // Keep the original order within a face, and the first unpicked copy.
+        var copies = new SortedDictionary<Catalog.Face, List<CardModel>>();
         foreach (var card in candidates)
         {
             var face = Preview.Read(card);
-            if (!copies.TryGetValue(face, out var previous) || choice.Picks.Contains(previous))
-                copies[face] = card;
+            if (!copies.TryGetValue(face, out var group)) copies[face] = group = new();
+            int enchant = Catalog.Runs.Enchant(card);
+            int i = group.FindIndex(c => Catalog.Runs.Enchant(c) == enchant);
+            if (i < 0) group.Add(card);
+            else if (choice.Picks.Contains(group[i])) group[i] = card;
         }
-        return copies.Values;
+        return copies.Values.SelectMany(group => group);
     }
 
     public void Observe(Frame frame, int row, Player player, RunState run, CombatState state,
@@ -138,7 +142,7 @@ sealed class CombatView
             bool playable = i < hand.Count && card.CanPlay(out _);
             bool picked = choice?.Picks.Contains(card) ?? false;
             var zone = i < hand.Count ? CardZone.Hand : CardZone.Offer;
-            frame.Card(row, i, Preview.Read(card), zone, playable, picked);
+            frame.Card(row, i, card, Preview, zone, playable, picked);
             if (choice != null)
             {
                 if (!picked && choice.Request.Candidates.Contains(card)) Add(null);

@@ -104,10 +104,12 @@ sealed class Frame(Layout layout, int n, int cards, bool runs = false)
 
     public readonly RunArrays? Run = runs ? new RunArrays(layout, n, cards) : null;
 
-    public void Card(int row, int col, Catalog.Face card, CardZone location, bool playable, bool selected)
+    public void Card(int row, int col, CardModel card, Catalog.Preview preview, CardZone location,
+        bool playable, bool selected)
     {
         if (col >= cards) throw new InvalidOperationException($"More than {cards} cards");
-        hand.Write(row, col, card, playable);
+        hand.Write(row, col, preview.Read(card), playable);
+        if (Run != null) Run.CardEnchants[row, col] = Catalog.Runs.Enchant(card);
         zone[row, col] = (long)location;
         picked[row, col] = selected;
     }

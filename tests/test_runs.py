@@ -22,6 +22,18 @@ def floor(obs):
     return round(float(obs.player[0][0, 11]) * 50)
 
 
+def route(sim, *choices):
+    """Follow a fixed route, playing the first legal card on combat turns."""
+    obs = sim.reset()
+    for move in (*choices, None):
+        while obs.run["choice"][0] == sim.run_vocab["choice"]["fight"]:
+            play = int(0 < obs.moves[0][0, 1] <= obs.cards[0].shape[1])
+            obs, _ = sim.step([play] * sim.slots)
+        if move is None:
+            return obs
+        obs, _ = sim.step([move] * sim.slots)
+
+
 @unittest.skipUnless(BENCH.is_file(), "Build Sts2Bench with bash scripts/setup_sim.sh")
 class RunSimTests(unittest.TestCase):
     def test_neow_bundles_and_map(self):
@@ -33,7 +45,9 @@ class RunSimTests(unittest.TestCase):
                           potion_ids=(8,), potion_slots=(), room_types=(7,),
                           room_ahead=(7, ntypes, 2), event=(), option_kinds=(16,),
                           option_keys=(16,), option_relics=(16,), option_potions=(16,),
-                          option_prices=(16,), card_prices=(32,), bundle=(32,))
+                          option_prices=(16,), card_prices=(32,), bundle=(32,),
+                          asked_key=(), asked_relic=(), card_enchants=(32,),
+                          option_gold=(16,), option_hp=(16,), option_max_hp=(16,))
             self.assertEqual({k: tuple(t.shape) for k, t in obs.run.items()},
                              {k: (2, *shape) for k, shape in shapes.items()})
             self.assertEqual(obs.cards[0].shape, (2, 32))
@@ -61,6 +75,8 @@ class RunSimTests(unittest.TestCase):
             self.assertEqual(legal(shown), [(0, 0), (1, 0), (2, 0), (3, 0)])
             self.assertEqual(legal(shown, 1), [(57, 0), (58, 0)])
             self.assertEqual(shown.run["bundle"][1, :6].tolist(), [1, 1, 1, 2, 2, 2])
+            self.assertEqual(shown.run["asked_key"].tolist(), [0, obs.run["option_keys"][1, 1]])
+            self.assertEqual(shown.run["asked_relic"].tolist(), [0, v["relic"]["RELIC.SCROLL_BOXES"]])
             self.assertEqual(shown.run["option_kinds"][1, :2].tolist(),
                              [v["option_kind"]["card_bundle"]] * 2)
             self.assertFalse(shown.moves[2][1, 0])
@@ -74,6 +90,136 @@ class RunSimTests(unittest.TestCase):
                 self.assertTrue(torch.equal(obs.run[key], after.run[key]))
             self.assertFalse(after.run["event"].any())
             self.assertFalse(after.run["option_keys"].any())
+            self.assertFalse(after.run["asked_key"].any())
+            self.assertFalse(after.run["asked_relic"].any())
+
+    def test_neow_prices_and_multiple_picks(self):
+        with RunSim([f"zone-audit-{i}" for i in (3, 6, 15, 24)], slots=4) as sim:
+            obs = sim.reset()
+            self.assertEqual(obs.run["option_gold"][:, 2].tolist(), [333, -99, 0, 0])
+            self.assertEqual(obs.run["option_max_hp"][2, 0], 11)
+            self.assertEqual(obs.run["option_hp"][3, 2], -16)
+            self.assertFalse(obs.run["option_prices"].any())
+            self.assertEqual(obs.cards[0][0, 0], sim.card_vocab["card"]["CARD.GREED"])
+            self.assertEqual(obs.run["bundle"][0, 0], 3)
+            self.assertNotIn((1, 0), legal(obs))
+            first, _ = sim.step([3, 3, 1, 3])
+            second, _ = sim.step([1, 1, 1, 1])
+            for pick in (first, second):
+                self.assertEqual(pick.run["asked_key"][3], obs.run["option_keys"][3, 2])
+                self.assertEqual(pick.run["asked_relic"][3], sim.run_vocab["relic"]["RELIC.PRECARIOUS_SHEARS"])
+                self.assertFalse(pick.run["option_hp"].any())
+
+    def test_event_pick_source(self):
+        for seed, path, event, moves in [
+            (535, [3, 2, 0], "AROMA_OF_CHAOS", [1, 2]),
+            (1318, [1, 1, 3], "SAPPHIRE_SEED", [1, 2]),
+            (83, [3, 2, 2, 0, 7, 0, 3, 0, 2, 4, 2, 1], "WOOD_CARVINGS", [1, 3]),
+        ]:
+            with self.subTest(event=event), RunSim([f"zone-audit-{seed}"] * 2, slots=2) as sim:
+                obs = route(sim, *path)
+                self.assertEqual(obs.run["event"][0], sim.run_vocab["event"]["EVENT." + event])
+                if event == "WOOD_CARVINGS":
+                    self.assertEqual(obs.run["bundle"][0, :2].tolist(), [1, 3])
+                    self.assertEqual(legal(obs), [(57, 0), (58, 0), (59, 0)])
+                pick, _ = sim.step(moves)
+                keys = obs.run["option_keys"][0, [m-1 for m in moves]]
+                self.assertNotEqual(*keys)
+                self.assertTrue(torch.equal(pick.run["asked_key"], keys))
+                self.assertFalse(pick.run["asked_relic"].any())
+
+    def test_visible_event_amounts(self):
+        with RunSim(["zone-audit-139"], slots=1) as sim:
+            obs = route(sim, 1, 1, 3, 1)
+            self.assertEqual(obs.run["option_hp"][0, :2].tolist(), [-3, 10])
+            for damage in (4, 5):
+                obs, _ = sim.step([1])
+                self.assertEqual(obs.run["option_hp"][0, :2].tolist(), [-damage, 0])
+                self.assertEqual(obs.run["option_max_hp"][0, :2].tolist(), [2, 0])
+        with RunSim([("zone-audit-1156", 99999)], slots=1) as sim:
+            obs = route(sim, 2, 2, 2)
+            self.assertEqual(obs.run["option_hp"][0, :2].tolist(), [0, 20])
+            for loss in (3, 6, 12, 24):
+                self.assertEqual(obs.run["option_max_hp"][0, :2].tolist(), [-loss, 0])
+                obs, (r,) = sim.step([1])
+            self.assertEqual(obs.run["option_max_hp"][0, 0], 1-r.max_hp)
+        with RunSim([("zone-audit-61", 99999)], slots=1) as sim:
+            obs = route(sim, 2, 1, 3)
+            self.assertEqual(obs.run["option_prices"][0, :3].tolist(), [0, 55, 99])
+            self.assertFalse(obs.run["option_gold"].any())
+
+    def test_enchanted_reward_and_hand(self):
+        with RunSim([("zone-audit-282", 99999)], slots=1) as sim:
+            glam = sim.run_vocab["enchantment"]["ENCHANTMENT.GLAM"]
+            obs = route(sim, 3, 1)
+            # The first reward after Silken Tress has Glam on every card.
+            self.assertEqual(obs.run["card_enchants"][0, :3].tolist(), [glam] * 3)
+            card = obs.cards[0][0, 0]
+            obs, _ = sim.step([1])
+            for _ in range(4):
+                if obs.run["card_enchants"].any():
+                    break
+                obs, _ = sim.step([0])
+            self.assertEqual(obs.run["choice"][0], sim.run_vocab["choice"]["fight"])
+            self.assertEqual(obs.cards[0][obs.run["card_enchants"] == glam].tolist(), [card])
+
+    def test_enchanted_and_plain_strikes_in_discard(self):
+        with RunSim([("zone-audit-71", 99999)], slots=1) as sim:
+            whirlpool = route(sim, 2, 1, 0, 1)
+            self.assertEqual(whirlpool.run["event"][0], sim.run_vocab["event"]["EVENT.SPIRALING_WHIRLPOOL"])
+            sim.step([1])  # Observe, then put Spiral on a Strike.
+            sim.step([1])
+            sim.step([2])
+            hand, _ = sim.step([0])  # Discard the enchanted Strike and two plain ones.
+            fury = sim.card_vocab["card"]["CARD.NEOWS_FURY"]
+            slot = hand.cards[0][0].tolist().index(fury)
+            pick, _ = sim.step([legal(hand).index((slot + 1, 33))])
+            self.assertTrue(pick.choosing[0])
+            self.assertEqual((pick.run["asked_key"][0], pick.run["asked_relic"][0]), (0, 0))
+            strike = sim.card_vocab["card"]["CARD.STRIKE_IRONCLAD"]
+            slots = [p-1 for p, _ in legal(pick) if p and pick.cards[0][0, p-1] == strike]
+            self.assertCountEqual(pick.run["card_enchants"][0, slots].tolist(),
+                                  [0, sim.run_vocab["enchantment"]["ENCHANTMENT.SPIRAL"]])
+
+    def test_bought_relic_opens_pick(self):
+        with RunSim([("zone-audit-578", 99999)], slots=1) as sim:
+            shop = route(sim, 2, 4, 0, 1, 1, 2, 3, 1, 2, 1)
+            mirror = sim.run_vocab["relic"]["RELIC.DOLLYS_MIRROR"]
+            self.assertEqual(shop.run["choice"][0], sim.run_vocab["choice"]["shop"])
+            slot, = (shop.run["option_relics"][0] == mirror).nonzero().flatten().tolist()
+            pick, _ = sim.step([legal(shop).index((57 + slot, 0))])
+            self.assertEqual(pick.run["asked_key"][0], 0)
+            self.assertEqual(pick.run["asked_relic"][0], mirror)
+            self.assertIn(sim.run_vocab["enchantment"]["ENCHANTMENT.SOWN"], pick.run["card_enchants"][0])
+            back, _ = sim.step([1])
+            self.assertFalse(back.run["asked_relic"].any())
+
+    def test_bridge_names_the_card_removed(self):
+        with RunSim([("zone-audit-1206", 99999)], slots=1) as sim:
+            obs = route(sim, 2, 1, 1, 3, 2, 2, 1, 7, 7, 1)
+            self.assertEqual(obs.run["event"][0], sim.run_vocab["event"]["EVENT.SLIPPERY_BRIDGE"])
+            self.assertEqual(legal(obs), [(57, 0), (58, 0)])
+            self.assertEqual(obs.run["bundle"][0, 0], 1)
+            retry, _ = sim.step([2])
+            self.assertEqual(retry.run["option_hp"][0, 1], -4)
+            card = retry.cards[0][0, 0]
+            self.assertNotEqual(card, obs.cards[0][0, 0])
+            after, _ = sim.step([1])
+
+            def count(screen):
+                # The next room can start combat immediately.
+                piles = screen.copies[0, :, screen.piles[0][0] == card].sum()
+                return piles + ((screen.zone == 1) & (screen.cards[0] == card)).sum()
+
+            self.assertEqual(count(retry) - count(after), 1)
+
+    def test_potion_trade(self):
+        with RunSim([("zone-audit-980", 99999)], slots=1) as sim:
+            obs = route(sim, 2, 2, 2, 2, 1, 1)
+            self.assertEqual(obs.run["event"][0], sim.run_vocab["event"]["EVENT.THE_FUTURE_OF_POTIONS"])
+            self.assertEqual(obs.run["option_potions"][0, :3].tolist(),
+                             [sim.run_vocab["potion"]["POTION." + p] for p in ("BLOOD_POTION", "CLARITY", "ASHWATER")])
+            self.assertEqual(obs.run["option_keys"][0, :3].tolist(), [342, 573, 629])  # Skill, Attack, Power
 
     def test_potion_positions_and_unknown_room(self):
         with RunSim([7], slots=1) as sim:

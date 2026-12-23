@@ -18,6 +18,24 @@ def card(name, hand_index=-1):
 
 
 class CompareRunsTests(unittest.TestCase):
+    def test_button_uses_its_own_visible_amounts(self):
+        state = dict(player=dict(gold=81))
+        item = dict(description="Gain {Gold} Gold. Lose {HpLoss} HP.",
+                    vars=dict(Gold=60, HpLoss=8, Heal=14))
+        self.assertEqual(runs.event_amounts(state, item, 0), (60, -8, 0))
+        item["description"] = "Pay {Gold} Gold. Heal {Heal} HP."
+        self.assertEqual(runs.event_amounts(state, item, 60), (0, 14, 0))
+        item["description"] = "Heal to full HP. Receive Poor Sleep."
+        self.assertEqual(runs.event_amounts(state, item, 0), (0, 0, 0))
+        item["description"] = "Lose {HpLoss} Max HP."
+        self.assertEqual(runs.event_amounts(state, item, 0), (0, 0, -8))
+
+    def test_hand_and_deck_enchantment_names(self):
+        hand = dict(card("strike"), enchantment="Royally Approved")
+        deck = dict(card("strike"), enchantment_id="ROYALLY_APPROVED")
+        self.assertEqual(runs.real_card(hand), runs.real_card(deck))
+        self.assertNotEqual(runs.real_card(hand), runs.real_card(card("strike")))
+
     def test_room_counts_exclude_the_child_and_include_the_boss(self):
         boss = dict(row=3, col=2, type="Boss")
         left = dict(row=2, col=0, type="Unknown", children=[boss])

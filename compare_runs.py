@@ -53,8 +53,14 @@ def stock(state):
     return [m for m in shop_moves(state) if not (full and m["action"] == "buy_potion")]
 
 
+def enchantment(card):
+    # The CLI hand has localized names (e.g. "Royally Approved"). The
+    # observer supplies IDs on the deck, rewards and selection screens.
+    return card.get("enchantment_id") or (card.get("enchantment") or "").upper().replace(" ", "_")
+
+
 def face(card):
-    return card["id"], card["upgraded"], card.get("enchantment"), card.get("enchantment_amount")
+    return card["id"], card["upgraded"], enchantment(card), card.get("enchantment_amount")
 
 
 def random_move(state, rng):
@@ -231,8 +237,25 @@ def option_key(key):
     return value % 1023 + 1
 
 
-def option(kind, key=0, relic=None, potion=None, price=0, enabled=True):
-    return kind, key, relic, potion, price, enabled
+def option(kind, key=0, relic=None, potion=None, price=0, enabled=True, amounts=(0, 0, 0)):
+    return kind, key, relic, potion, price, amounts, enabled
+
+
+def event_amounts(state, item, price):
+    # vars contains values for *every* option and sometimes future relic
+    # triggers. Read only immediate amounts in this button's description.
+    text = item["description"] or ""
+    values = item["vars"] or {}
+    changes = Counter()
+    for verb, key, literal, unit in re.findall(
+            r"(gain|lose|take|heal) (?:\{(\w+)\}|(\d+)) (max hp|hp|damage|gold)", text, re.I):
+        amount = values[key] if key else int(literal)
+        changes[unit.lower()] += -amount if verb.lower() in ("lose", "take") else amount
+    if "Upon pickup, raise your Max HP by {MaxHp}" in text:
+        changes["max hp"] = values["MaxHp"]
+    if "lose all Gold" in text:
+        changes["gold"] = -state["player"]["gold"]
+    return (0 if price else changes["gold"]), changes["hp"] + changes["damage"], changes["max hp"]
 
 
 def event_option(state, item):
@@ -242,6 +265,9 @@ def event_option(state, item):
     relic, potion, price = item["relic"], None, 0
     if event == "NEOW":
         key = key.title().replace("_", "")
+    if event == "THE_FUTURE_OF_POTIONS":
+        potion = item["potion"]
+        key = "POTION_" + item["card_type"].title()
     if event == "TABLET_OF_TRUTH" and key == "DECIPHER_1":
         key = "DECIPHER"  # Initial page uses a different localization key.
     if (event, key) == ("MORPHIC_GROVE", "GROUP"):
@@ -267,10 +293,83 @@ def event_option(state, item):
     }.get((event, key), relic)
     if event in ("TEA_MASTER", "HUNGRY_FOR_MUSHROOMS") or key == "POLLINOUS_CORE":
         relic = key
-    return option("event_option", option_key(key), relic, potion, price, not item["is_locked"])
+    return option("event_option", option_key(key), relic, potion, price, not item["is_locked"],
+                  event_amounts(state, item, price))
 
 
-def real_card(card, live=False):
+def asked(steps, i):
+    """The last acquired relic can itself be a gift from Neow's Bones."""
+    state = steps[i]["state"]
+    if "hand" in state:
+        return 0, None
+    event = state.get("event")
+    key = 0
+    if event:
+        for j in range(i-1, -1, -1):
+            prev = steps[j]["state"]
+            if prev.get("event") != event:
+                break
+            if prev["decision"] == "event_choice":
+                index = steps[j]["move"]["args"]["option_index"]
+                key = event_option(prev, prev["options"][index])[1]
+                break
+    before = steps[i-1]["state"]["player"]["relics"]
+    after = state["player"]["relics"]
+    return key, after[-1]["id"] if len(after) > len(before) else None
+
+
+# Named cards in button text, including fixed substitutions for the CLI's
+# numeric placeholders ({Curse}, {BirdCard}, etc.). Random rewards have no ID.
+EVENT_CARDS = {
+    ("NEOW", "CURSED_PEARL"): ("GREED",),
+    ("NEOW", "DOWSING_ROD"): ("DOWSING",),
+    ("NEOW", "HEFTY_TABLET"): ("INJURY",),
+    ("NEOW", "NEOWS_SACRIFICE"): ("GUILTY",),
+    ("NEOW", "NEOWS_TORMENT"): ("NEOWS_FURY",),
+    ("NEOW", "LARGE_CAPSULE"): ("STRIKE_IRONCLAD", "DEFEND_IRONCLAD"),
+    ("NEOW", "LEAFY_POULTICE"): ("STRIKE_IRONCLAD", "DEFEND_IRONCLAD"),
+    ("BYRDONIS_NEST", "TAKE"): ("BYRDONIS_EGG",),
+    ("ENDLESS_CONVEYOR", "SEAPUNK_SALAD"): ("FEEDING_FRENZY",),
+    ("LUMINOUS_CHOIR", "REACH_INTO_THE_FLESH"): ("SPORE_MIND",),
+    ("PUNCH_OFF", "NAB"): ("INJURY",),
+    ("SUNKEN_TREASURY", "SECOND_CHEST"): ("GREED",),
+    ("THE_LEGENDS_WERE_TRUE", "NAB_THE_MAP"): ("SPOILS_MAP",),
+    ("THIS_OR_THAT", "ORNATE"): ("CLUMSY",),
+    ("UNREST_SITE", "REST"): ("POOR_SLEEP",),
+    ("WELLSPRING", "BATHE"): ("GUILTY",),
+    ("WOOD_CARVINGS", "BIRD"): ("PECK",),
+    ("WOOD_CARVINGS", "TORUS"): ("TORIC_TOUGHNESS",),
+}
+
+
+def check_event_cards(steps, i, data, cards):
+    state = steps[i]["state"]
+    linked = [(data["option_keys"][b-1] if b else 0, card)
+              for b, card in zip(data["bundle"], cards)]
+    if state["event"] == "SLIPPERY_BRIDGE":
+        # The CLI interprets RandomCard.BaseValue (0) as a deck index. Old
+        # recordings lack the actual index, so use the deck change on accept.
+        deck = state["player"]["deck"]
+        candidates = Counter(real_card(c) for c in deck if c["removable"])
+        index = state["options"][0].get("deck_index")
+        if index is not None:
+            if not 0 <= index < len(deck):
+                return "bridge index", index, list(candidates)
+            candidates = Counter([real_card(deck[index])])
+        elif steps[i]["move"]["args"]["option_index"] == 0 and i+1 < len(steps):
+            candidates -= Counter(real_card(c) for c in steps[i+1]["state"]["player"]["deck"])
+        if len(linked) != 1 or linked[0][0] != option_key("OVERCOME") or linked[0][1] not in candidates:
+            return "bridge card", list(candidates), linked
+    else:
+        expected = [(event_option(state, o)[1], "CARD." + card, False, "")
+                    for o in state["options"]
+                    for card in EVENT_CARDS.get((state["event"], o["text_key"].split(".")[-1]), ())]
+        actual = [(key, c[0], c[1], c[5]) for key, c in linked]
+        if Counter(expected) != Counter(actual):
+            return "event cards", expected, actual
+
+
+def real_card(card, live=False, pile=False):
     # A played X-cost card can still show its last X in GetResolved (check_decks).
     from check_decks import EFFECTS, X_COST
     # Kaleidoscope can also supply X-cost cards from the other characters.
@@ -280,17 +379,18 @@ def real_card(card, live=False):
     effects = tuple(sorted((k, v) for k, v in (card["stats"] or {}).items() if k in EFFECTS and v))
     # In-combat selection lists use BaseValue, whereas the server has live previews.
     return (card["id"], card["upgraded"], cost, card["type"], card["target_type"],
-            None if live else effects)
+            "" if pile else enchantment(card), None if live else effects)
 
 
-def sim_cards(arrays, labels):
+def sim_cards(arrays, labels, enchants=None):
     ids, types, targets, numbers, keys, amounts = (x[0].tolist() for x in arrays)
     cards = []
     for i, card in enumerate(ids):
         if card:
             effects = tuple(sorted((labels["effect"][k], int(v)) for k, v in zip(keys[i], amounts[i]) if k and v))
+            enchant = labels["enchantment"][enchants[i]].split(".")[1] if enchants and enchants[i] else ""
             cards.append((labels["card"][card], bool(numbers[i][1]), int(numbers[i][0]),
-                          labels["type"][types[i]], labels["target"][targets[i]], effects))
+                          labels["type"][types[i]], labels["target"][targets[i]], enchant, effects))
     return cards
 
 
@@ -300,9 +400,7 @@ def occurrence(items, i):
 
 
 def deck_options(cards, price, action="card"):
-    # Run.CardKey groups by enchantment too. Two distinct groups (e.g.
-    # Sown and plain Defend) can look identical on the wire. The server
-    # keeps the first occurrence of each group in deck order.
+    # Magnitudes can still differ for copies with the same enchantment ID.
     offers = {}
     seen = Counter()
     for card in cards:
@@ -526,7 +624,8 @@ def sim_menu(obs, labels, data, rooms, cards, state):
             items[pos] = option(kind, data["option_keys"][j],
                                 model("relic", data["option_relics"][j]),
                                 model("potion", data["option_potions"][j]),
-                                data["option_prices"][j], any(p == pos for _, p, _ in positions))
+                                data["option_prices"][j], any(p == pos for _, p, _ in positions),
+                                (data["option_gold"][j], data["option_hp"][j], data["option_max_hp"][j]))
     choice = labels["choice"][data["choice"]]
     fight = choice == "fight"
     if fight:
@@ -600,9 +699,9 @@ def common(state, obs, labels, names, data, cards):
         n = obs.zone[0].tolist().count(1)
         shown["hand"] = shown["hand"][:n]
         for c, raw in zip(saved["hand"], state["hand"]):
-            _, _, c["cost"], c["type"], _, c["effects"] = real_card(raw)
+            _, _, c["cost"], c["type"], _, c["enchantment"], c["effects"] = real_card(raw)
         for c, card in zip(shown["hand"], cards):
-            c["type"], c["effects"] = card[3], card[5]
+            c["type"], c["enchantment"], c["effects"] = card[3], card[5], card[6]
         # As in check_decks, the server sends enemy HP in single precision.
         for e in saved["enemies"]:
             for key in ("hp", "max_hp"):
@@ -611,7 +710,7 @@ def common(state, obs, labels, names, data, cards):
         actual.update(shown, exhaust_pile_count=int(obs.copies[0, 2].sum()))
     else:
         deck = sim_cards(obs.piles, labels)
-        real["deck"] = sorted(real_card(c) for c in p["deck"])
+        real["deck"] = sorted(real_card(c, pile=True) for c in p["deck"])
         actual["deck"] = sorted(c for c, n in zip(deck, obs.copies[0, 0].tolist()) for _ in range(int(n)))
     return real, actual
 
@@ -676,7 +775,26 @@ def replay(sim, obs, run, labels, names, counts):
         visible = sim_rooms(data, labels)
         if sorted(rooms.values()) != sorted(visible):
             return stop(("room_ahead", sorted(rooms.values()), sorted(visible)))
-        cards = sim_cards(obs.cards, labels)
+        cards = sim_cards(obs.cards, labels, data["card_enchants"])
+        if any(data["card_enchants"][len(cards):]):
+            return stop(("card_enchants padding", 0, data["card_enchants"][len(cards):]))
+        if kind == "card_pick" and state["decision"] == "card_select":
+            # Multi-picks leave picked, disabled cards on screen. Check
+            # those enchantments too, independently of the legal moves.
+            saved = {real_card(c, live=True)[:-1] for c in state["cards"] if c["hand_index"] < 0}
+            grid = {c[:-1] for c, z in zip(cards, obs.zone[0].tolist()) if z == 2}
+            if saved != grid:
+                return stop(("pick cards", sorted(saved - grid), sorted(grid - saved)))
+        if kind == "event":
+            if diff := check_event_cards(steps, i, data, cards):
+                return stop(diff)
+        for field in ("option_gold", "option_hp", "option_max_hp"):
+            if any(value for value, k in zip(data[field], data["option_kinds"]) if kind != "event" or not k):
+                return stop((field, 0, data[field]))
+        key, relic = asked(steps, i) if kind == "card_pick" else (0, None)
+        source = labels["relic"][data["asked_relic"]].split(".")[1] if data["asked_relic"] else None
+        if (key, relic) != (data["asked_key"], source):
+            return stop(("asked", (key, relic), (data["asked_key"], source)))
         # CLI treasure is automatic. Its player summary is after the grant,
         # so compare it on the next shared prompt, not against pre-grant HP.
         if kind != "treasure":

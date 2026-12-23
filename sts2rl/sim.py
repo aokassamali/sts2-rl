@@ -24,7 +24,8 @@ ENEMIES = ("enemy_ids", "enemy_stats", "intent_ids", "intent_damage", "intent_hi
 MOVES = ("card_pos", "target_pos", "move_mask")
 RUN = ("choice", "boss", "relic_ids", "relic_counters", "potion_ids", "potion_slots",
        "room_types", "room_ahead", "event", "option_kinds", "option_keys", "option_relics",
-       "option_potions", "option_prices", "card_prices", "bundle")
+       "option_potions", "option_prices", "card_prices", "bundle", "asked_key", "asked_relic",
+       "card_enchants", "option_gold", "option_hp", "option_max_hp")
 
 
 @dataclass
@@ -145,7 +146,7 @@ class _Sim:
             if runs:
                 names = header["run"]
                 self.run_vocab = {key: build_vocab(names[key + "s"])
-                                  for key in ("relic", "potion", "event")}
+                                  for key in ("relic", "potion", "event", "enchantment")}
                 for key in ("choice", "room_type", "option_kind"):
                     self.run_vocab[key] = {"<PAD>": 0, **{s: i for i, s in enumerate(names[key + "s"], 1)}}
             rarity = {c["id"]: c["rarity"] for c in header["catalog"]["cards"]}

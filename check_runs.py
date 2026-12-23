@@ -34,6 +34,15 @@ def check_moves(obs, kinds):
     live = fight | (pick & obs.enemies["enemy_ids"].numpy().any(axis=1))
     if ((choice != 0) & ~live & (count < 2)).any():
         raise AssertionError("Forced choice outside a fight")
+    for key in ("asked_key", "asked_relic"):
+        if obs.run[key].numpy()[~pick | live].any():
+            raise AssertionError(f"{key} outside an out-of-combat card pick")
+    if obs.run["card_enchants"].numpy()[obs.cards[0].numpy() == 0].any():
+        raise AssertionError("Enchantment on an empty card slot")
+    event_option = (choice[:, None] == kinds["event"]) & (obs.run["option_kinds"].numpy() != 0)
+    for key in ("option_gold", "option_hp", "option_max_hp"):
+        if obs.run[key].numpy()[~event_option].any():
+            raise AssertionError(f"{key} outside an event option")
     cards = obs.cards[0].shape[1]
     enemies = obs.enemies["enemy_ids"].numpy()
     potion = cards + 1 + enemies.shape[1] + 3
@@ -73,7 +82,7 @@ def measure(obs, peaks):
                  potions=obs.run["potion_ids"], rooms=obs.run["room_types"],
                  options=obs.run["option_kinds"], bundle_cards=obs.run["bundle"])
     for key in ("relic_counters", "option_keys", "option_relics", "option_potions",
-                "option_prices", "card_prices"):
+                "option_prices", "card_prices", "card_enchants", "option_gold", "option_hp", "option_max_hp"):
         sizes[key] = obs.run[key]
     for name, values in sizes.items():
         peaks[name] = max(peaks[name], np.count_nonzero(values.numpy(), axis=-1).max())

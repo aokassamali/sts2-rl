@@ -6,6 +6,7 @@ using Sts2Sim.Core.Entities.Players;
 using Sts2Sim.Core.Events;
 using Sts2Sim.Core.Map;
 using Sts2Sim.Core.Models;
+using Sts2Sim.Core.Models.Cards;
 using Sts2Sim.Core.Models.Characters;
 using Sts2Sim.Core.Models.Events;
 using Sts2Sim.Core.Rewards;
@@ -27,6 +28,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private readonly Task<int> driver;
     private readonly int boss;
     private int decisions;
+    private (EventModel Event, int Key)? lastOption;
 
     public Run(string seed, int hp, Encounter[] encounters)
     {
@@ -188,7 +190,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         public readonly List<T> Moves = [default!];
         public bool CanSkip { get; private set; }
         private readonly List<(CardModel Card, CardZone Zone, int Price, int Bundle, bool Picked, int Move)> cards = new();
-        private readonly List<(OptionKind Kind, int Key, int Relic, int Potion, int Price, int Move)> options = new();
+        private readonly List<(OptionKind Kind, int Key, int Relic, int Potion, int Price,
+            EventAmounts Amounts, int Move)> options = new();
 
         public void Skip(T move)
         {
@@ -206,10 +209,16 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         }
 
         public void Option(T move, OptionKind kind, int key = 0, int relic = 0, int potion = 0,
-            int price = 0, bool enabled = true)
+            int price = 0, bool enabled = true, EventAmounts amounts = default)
         {
-            options.Add((kind, key, relic, potion, price, enabled ? Moves.Count : 0));
+            options.Add((kind, key, relic, potion, price, amounts, enabled ? Moves.Count : 0));
             if (enabled) Moves.Add(move);
+        }
+
+        public int KeyOf(T selected)
+        {
+            int move = Moves.IndexOf(selected);
+            return options.Single(o => o.Move == move).Key;
         }
 
         public void Write(Frame frame, int row, Catalog.Preview preview)
@@ -219,7 +228,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             for (int i = 0; i < cards.Count; i++)
             {
                 var c = cards[i];
-                frame.Card(row, i, preview.Read(c.Card), c.Zone, false, c.Picked);
+                frame.Card(row, i, c.Card, preview, c.Zone, false, c.Picked);
                 arrays.CardPrices[row, i] = c.Price;
                 arrays.Bundle[row, i] = c.Bundle;
                 if (c.Move != 0) frame.Move(row, c.Move, i + 1);
@@ -227,7 +236,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             for (int i = 0; i < options.Count; i++)
             {
                 var o = options[i];
-                arrays.Option(row, i, o.Kind, o.Key, o.Relic, o.Potion, o.Price);
+                arrays.Option(row, i, o.Kind, o.Key, o.Relic, o.Potion, o.Price, o.Amounts);
                 if (o.Move != 0) frame.Move(row, o.Move, arrays.FirstOption + i);
             }
         }
@@ -242,7 +251,15 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         int move = await Ask(menu.Kind, (frame, row) =>
         {
             Outside(frame, row);
-            pick?.Write(frame, row);
+            if (pick != null)
+            {
+                pick.Write(frame, row);
+                // A single event option can open several prompts, including via a Neow relic.
+                if (lastOption is { } last && run.CurrentRoom is EventRoom room && room.Event == last.Event)
+                    frame.Run!.AskedKey[row] = last.Key;
+                if (pick.Request.Source is RelicModel relic)
+                    frame.Run!.AskedRelic[row] = Catalog.Runs.Relic[relic.Id];
+            }
             menu.Write(frame, row, view.Preview);
         });
         return menu.Moves[move];
@@ -331,37 +348,88 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     public Task<CustomEventDecision> ChooseCustomEventActionAsync(EventModel model) =>
         Task.FromResult(CustomEventDecisionPolicy.ChooseDefault(model));
 
-    public Task<EventOption> ChooseEventOptionAsync(IReadOnlyList<EventOption> options)
+    // Neow shows the relic's pickup text. The simulator only publishes its ID on the option.
+    private EventAmounts NeowOffer(string id, Action<CardModel> show)
+    {
+        switch (id)
+        {
+            case "GOLDEN_PEARL": return new(Gold: 150);
+            case "CURSED_PEARL": show(ModelDb.Card<Greed>()); return new(Gold: 333);
+            case "SILKEN_TRESS": return new(Gold: -player.Gold);
+            case "NUTRITIOUS_OYSTER": return new(MaxHp: 11);
+            case "PRECARIOUS_SHEARS": return new(Hp: -16);
+            case "LARGE_CAPSULE":
+            case "LEAFY_POULTICE":
+                show(ModelDb.Card<StrikeIronclad>());
+                show(ModelDb.Card<DefendIronclad>());
+                return new(MaxHp: id == "LEAFY_POULTICE" ? -12 : 0);
+            case "DOWSING_ROD": show(ModelDb.Card<Dowsing>()); break;
+            case "HEFTY_TABLET": show(ModelDb.Card<Injury>()); break;
+            case "NEOWS_SACRIFICE": show(ModelDb.Card<Guilty>()); break;
+            case "NEOWS_TORMENT": show(ModelDb.Card<NeowsFury>()); break;
+        }
+        return default;
+    }
+
+    public async Task<EventOption> ChooseEventOptionAsync(IReadOnlyList<EventOption> options)
     {
         var model = ((EventRoom)run.CurrentRoom!).Event;
         var visible = model.GetVisibleState();
         var menu = new Menu<EventOption>(ChoiceKind.Event);
-        foreach (var option in options)
+        for (int i = 0; i < options.Count; i++)
         {
+            var option = options[i];
+            void Show(CardModel card) => menu.Card(option, card, bundle: i + 1);
             var shown = visible.DescribeCandidate(option);
-            int key = Catalog.Runs.OptionKey(model.Id, option.Key);
+            string key = option.Key;
             int price = 0, relic = 0, potion = 0;
+            EventAmounts amounts = default;
             if (option.OfferedContent is { } offer && model is AncientEventModel)
+            {
                 relic = Catalog.Runs.Relic[new ModelId("RELIC", offer.ContentId)];
+                amounts = NeowOffer(offer.ContentId, Show);
+            }
             foreach (var value in shown.Values)
             {
                 if (value.Name == "GoldLossScope" && value.Value == "All") price = player.Gold;
-                if (value.Kind == VisibleValueKind.Integer &&
-                    (value.Name == "Gold" && model is EndlessConveyor or RanwidTheElder or LuminousChoir
-                        or WhisperingHollow or WaterloggedScriptorium ||
-                     value.Name.EndsWith("Cost", StringComparison.Ordinal) &&
-                        model is TeaMaster or WelcomeToWongos or ZenWeaver or CrystalSphere))
-                    price = int.Parse(value.Value);
-                // Trades can show what the player gives up.
-                if (value.Kind != VisibleValueKind.ContentId || model is RanwidTheElder or TheFutureOfPotions or StoneOfAllTime)
+                if (model is TheFutureOfPotions && value.Name == "TargetCardType") key += "_" + value.Value;
+                if (value.Kind == VisibleValueKind.Integer)
+                {
+                    int n = int.Parse(value.Value);
+                    // A payment already appears in option_prices. Only encode the other
+                    // numbers on this button, never hidden rolls or future relic effects.
+                    if (value.Name == "Gold" && model is EndlessConveyor or RanwidTheElder or LuminousChoir
+                            or WhisperingHollow or WaterloggedScriptorium ||
+                        value.Name.EndsWith("Cost", StringComparison.Ordinal) &&
+                            model is TeaMaster or WelcomeToWongos or ZenWeaver or CrystalSphere)
+                        price = n;
+                    else amounts = value.Name switch
+                    {
+                        "Gold" or "SoloGold" or "JoinForcesGold" or "SmallChestGold" or "LargeChestGold"
+                            or "GoldenFyshGold" => amounts with { Gold = n },
+                        "Heal" or "ClamRollHeal" => amounts with { Hp = n },
+                        "HpLoss" when model is DrowningBeacon => amounts with { MaxHp = -n },
+                        "HpLoss" or "RipHpLoss" or "Damage" or "SoloHp" => amounts with { Hp = -n },
+                        "MaxHp" or "CaviarMaxHp" => amounts with { MaxHp = n },
+                        "MaxHpLoss" => amounts with { MaxHp = -n },
+                        _ => amounts
+                    };
+                }
+                if (value.Kind != VisibleValueKind.ContentId || model is RanwidTheElder or StoneOfAllTime)
                     continue;
+                if (value.Name is "Card" or "CardId" or "Curse" or "CurseCardId" or "BirdCard" or "ToricCard")
+                    Show(model is SlipperyBridge bridge ? bridge.RandomCardToLose
+                        : ModelDb.GetById<CardModel>(new ModelId("CARD", value.Value)));
                 if (value.Name is "Relic" or "RelicId" or "RandomRelic" or "ReceiveRelic")
                     relic = Catalog.Runs.Relic[new ModelId("RELIC", value.Value)];
                 if (value.Name is "Potion" or "PotionId")
                     potion = Catalog.Runs.Potion[new ModelId("POTION", value.Value)];
             }
-            menu.Option(option, OptionKind.EventOption, key, relic, potion, price, option.IsEnabled);
+            menu.Option(option, OptionKind.EventOption, Catalog.Runs.OptionKey(model.Id, key),
+                relic, potion, price, option.IsEnabled, amounts);
         }
-        return Choose(menu);
+        var selected = await Choose(menu);
+        lastOption = (model, menu.KeyOf(selected));
+        return selected;
     }
 }

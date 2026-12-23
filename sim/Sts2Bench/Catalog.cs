@@ -55,6 +55,7 @@ static class Catalog
     {
         public static readonly Dictionary<ModelId, int> Relic = Index(Models<RelicModel>().Select(r => r.Id));
         public static readonly Dictionary<ModelId, int> Potion = Index(Models<PotionModel>().Select(p => p.Id));
+        public static readonly Dictionary<ModelId, int> Enchantment = Index(Models<EnchantmentModel>().Select(e => e.Id));
         public static readonly Dictionary<ModelId, int> Event = Index(Models<EventModel>().Select(e => e.Id));
         public static readonly string[] Rooms = Enum.GetValues<MapPointType>().Skip(1)
             .Select(t => t == MapPointType.Unknown ? "?" : Name(t.ToString())).ToArray();
@@ -65,8 +66,12 @@ static class Catalog
         {
             choices = Enum.GetNames<ChoiceKind>().Select(Name), room_types = Rooms,
             relics = Relic.Keys.Select(r => r.ToString()), potions = Potion.Keys.Select(p => p.ToString()),
+            enchantments = Enchantment.Keys.Select(e => e.ToString()),
             events = Event.Keys.Select(e => e.ToString()), option_kinds = Enum.GetNames<OptionKind>().Select(Name),
         };
+
+        public static int Enchant(CardModel card) =>
+            card.Enchantments.Count == 0 ? 0 : Enchantment[card.Enchantments[0].Id];
 
         private static readonly ConcurrentDictionary<(ModelId?, int), string> Keys = new();
 

@@ -11,6 +11,8 @@ enum OptionKind
     CardBundle, RewardAlternative, CardRemoval
 }
 
+readonly record struct EventAmounts(int Gold = 0, int Hp = 0, int MaxHp = 0);
+
 sealed class RunArrays(Layout layout, int n, int cards)
 {
     private const int Relics = 24, Potions = 8, Rooms = 7, Options = 16;
@@ -35,6 +37,12 @@ sealed class RunArrays(Layout layout, int n, int cards)
     private readonly int[,] prices = layout.Add("option_prices", new int[n, Options]);
     public readonly int[,] CardPrices = layout.Add("card_prices", new int[n, cards]);
     public readonly long[,] Bundle = layout.Add("bundle", new long[n, cards]);
+    public readonly long[] AskedKey = layout.Add("asked_key", new long[n]);
+    public readonly long[] AskedRelic = layout.Add("asked_relic", new long[n]);
+    public readonly long[,] CardEnchants = layout.Add("card_enchants", new long[n, cards]);
+    private readonly int[,] gold = layout.Add("option_gold", new int[n, Options]);
+    private readonly int[,] hp = layout.Add("option_hp", new int[n, Options]);
+    private readonly int[,] maxHp = layout.Add("option_max_hp", new int[n, Options]);
 
     public void Write(int row, ChoiceKind kind, Player player, int bossId, EventModel? current)
     {
@@ -85,7 +93,8 @@ sealed class RunArrays(Layout layout, int n, int cards)
             for (int i = 0; i < 2; i++) ahead[row, col, t, i] = counts[t, i];
     }
 
-    public void Option(int row, int col, OptionKind kind, int key, int relic, int potion, int price)
+    public void Option(int row, int col, OptionKind kind, int key, int relic, int potion, int price,
+        EventAmounts amounts)
     {
         if (col >= Options) throw new InvalidOperationException($"More than {Options} options");
         kinds[row, col] = (long)kind;
@@ -93,6 +102,9 @@ sealed class RunArrays(Layout layout, int n, int cards)
         relics[row, col] = relic;
         potions[row, col] = potion;
         prices[row, col] = price;
+        gold[row, col] = amounts.Gold;
+        hp[row, col] = amounts.Hp;
+        maxHp[row, col] = amounts.MaxHp;
     }
 }
 

@@ -137,7 +137,23 @@ static void Observe(RunSimulator cli, Dictionary<string, object?> reply)
         reply["event"] = ev?.Id.Entry;
         if (decision == "event_choice")
             foreach (var (item, opt) in Items(reply, "options").Zip(ev!.CurrentOptions))
+            {
                 item["relic"] = opt.Relic?.Id.Entry;
+                if (ev is SlipperyBridge && opt.TextKey!.EndsWith(".OVERCOME", StringComparison.Ordinal))
+                {
+                    // RandomCard.BaseValue is zero, even when the button names another card.
+                    var card = (CardModel)AccessTools.Property(typeof(SlipperyBridge), "RandomCardToLose")
+                        .GetValue(ev)!;
+                    item["deck_index"] = p.Deck.Cards.ToList().IndexOf(card);
+                }
+                if (ev is TheFutureOfPotions)
+                {
+                    // The trade is in this button's localization arguments, not the event's DynamicVars.
+                    var vars = opt.Description!.Variables;
+                    item["potion"] = ((string)vars["Potion"]).Split('.')[0];
+                    item["card_type"] = ((string)vars["Type"]).Split('.')[1];
+                }
+            }
     }
     if (run.CurrentRoom is CombatRoom room)
     {
