@@ -27,6 +27,11 @@ class ChoiceCreditTests(unittest.TestCase):
     def test_perfect_guesses_leave_no_credit(self):
         self.check(choice_credit(BEAT_BOSS, [1.04, 1.02, 1.02]), [0, 0, 0])
 
+    def test_a_fight_is_judged_by_the_guess_after_it(self):
+        moves = [0.60, 0.66, 0.58]
+        self.check(choice_credit([0, 0, 0], moves, value_after=0.70), [0.0923, 0.034, 0.12])
+        self.check(choice_credit([0, 0, 0], moves), [-0.53945, -0.631, -0.58])
+
 
 if __name__ == "__main__":
     unittest.main()
