@@ -25,14 +25,51 @@ class Moves(NamedTuple):
     number: torch.Tensor       # Run number, even after the slot has been reused.
 
 
+class Groups(NamedTuple):
+    """Observations in fight and outside blocks, with an index back to decision order."""
+    blocks: dict[bool, Observation]
+    order: torch.Tensor
+
+    @classmethod
+    def from_blocks(cls, blocks, fight):
+        order = torch.empty(len(fight), dtype=torch.long)
+        start = 0
+        for kind, obs in blocks.items():
+            end = start + len(obs.source)
+            order[fight == kind] = torch.arange(start, end)
+            start = end
+        return cls(blocks, order)
+
+    def rows(self, indices):
+        selected = self.order[indices]
+        order = torch.empty_like(selected)
+        blocks = {}
+        start = offset = 0
+        for kind, obs in self.blocks.items():
+            end = start + len(obs.source)
+            mask = (selected >= start) & (selected < end)
+            src = selected[mask] - start
+            if len(src):
+                blocks[kind] = tree(lambda t: t.index_select(0, src), obs)
+                order[mask] = torch.arange(offset, offset + len(src))
+                offset += len(src)
+            start = end
+        return Groups(blocks, order)
+
+
 class Batch(NamedTuple):
-    obs: Observation
+    obs: Observation | Groups
     picked: torch.Tensor
     chance: torch.Tensor
     fight: torch.Tensor
     piece: torch.Tensor
     credits: torch.Tensor
     targets: torch.Tensor
+
+    def rows(self, indices):
+        if isinstance(self.obs, Groups):
+            return Batch(self.obs.rows(indices), *(t[indices] for t in self[1:]))
+        return Batch(*tree(lambda x: x[indices], self))
 
 
 def decision_bytes(moves):
@@ -56,13 +93,31 @@ def width(ids):
     return int(used[-1, 0]) + 1 if len(used) else 1
 
 
-def crop(obs):
-    """Trim CPU padding, keeping the transformer's positions in sync with the move scorer."""
+def move_positions(moves, old, new):
+    """Translate move indices when trimming a block or widening it for an update."""
+    pos, target, mask = moves
+    cards = new.cards[0].shape[1] - old.cards[0].shape[1]
+    foes = new.enemies["enemy_ids"].shape[1] - old.enemies["enemy_ids"].shape[1]
+    potions = new.run["potion_ids"].shape[1] - old.run["potion_ids"].shape[1]
+    rooms = new.run["room_types"].shape[1] - old.run["room_types"].shape[1]
+    # Only potions, rooms and options follow the three piles in selectable positions.
+    room, option = menu_offsets(old)
+    potion = room - old.run["potion_ids"].shape[1]
+    new_pos = (pos + (pos >= potion) * (cards + foes)
+               + (pos >= room) * potions + (pos >= option) * rooms)
+    return new_pos, target + (target != 0) * cards, mask
+
+
+def crop(obs, rows=None):
+    """Trim CPU padding. When packing, copy only the selected rows at their own widths."""
+    def used(ids):
+        return width(ids if rows is None else ids.index_select(0, rows))
+
     run = obs.run
-    c, p = width(obs.cards[0]), width(obs.piles[0])
-    e = width(obs.enemies["enemy_ids"])
-    potions, rooms = width(run["potion_ids"]), width(run["room_types"])
-    options, relics = width(run["option_kinds"]), width(run["relic_ids"])
+    c, p = used(obs.cards[0]), used(obs.piles[0])
+    e = used(obs.enemies["enemy_ids"])
+    potions, rooms = used(run["potion_ids"]), used(run["room_types"])
+    options, relics = used(run["option_kinds"]), used(run["relic_ids"])
     sizes = dict(potion_ids=potions, room_types=rooms, room_ahead=rooms,
                  relic_ids=relics, relic_counters=relics, bundle=c, card_prices=c, card_enchants=c)
     trimmed = {}
@@ -71,27 +126,29 @@ def crop(obs):
         trimmed[key] = t if end is None else t[:, :end]
 
     enemies = {k: t[:, :e] for k, t in obs.enemies.items()}
-    powers = width(enemies["power_ids"])
+    powers = used(enemies["power_ids"])
     for k in ("power_ids", "power_amounts"):
         enemies[k] = enemies[k][:, :, :powers]
     stats, ids, amounts = obs.player
-    powers = width(ids)
+    powers = used(ids)
     player = stats, ids[:, :, :powers], amounts[:, :, :powers]
 
-    # Only potions, rooms and options follow the three piles in selectable positions.
-    m = width(obs.moves[2])
-    pos, target, mask = (t[:, :m] for t in obs.moves)
-    cards = obs.cards[0].shape[1]
-    foes = obs.enemies["enemy_ids"].shape[1]
-    potion = 1 + cards + foes + 3
-    room, option = menu_offsets(obs)
-    new_pos = (pos - (pos >= potion) * (cards - c + foes - e)
-               - (pos >= room) * (room - potion - potions)
-               - (pos >= option) * (option - room - rooms))
-    moves = new_pos, target - (target != 0) * (cards - c), mask
-    return replace(obs, cards=tuple(t[:, :c] for t in obs.cards), zone=obs.zone[:, :c],
-                   picked=obs.picked[:, :c], enemies=enemies, player=player, moves=moves,
-                   piles=tuple(t[:, :p] for t in obs.piles), copies=obs.copies[:, :, :p], run=trimmed)
+    def cards(values, end):
+        result = tuple(t[:, :end] for t in values)
+        if rows is None:
+            return result
+        effects = used(result[4])
+        return (*result[:4], result[4][:, :, :effects], result[5][:, :, :effects])
+
+    m = used(obs.moves[2])
+    small = replace(obs, cards=cards(obs.cards, c), zone=obs.zone[:, :c], picked=obs.picked[:, :c],
+                    enemies=enemies, player=player, moves=tuple(t[:, :m] for t in obs.moves),
+                    piles=cards(obs.piles, p), copies=obs.copies[:, :, :p], run=trimmed)
+    if rows is not None:
+        # Views alone would still serialize the full padded storage with torch.save.
+        small = tree(lambda t: t.index_select(0, rows), small)
+    small.moves = move_positions(small.moves, obs, small)
+    return small
 
 
 def _trim_packs(module, args):
@@ -101,25 +158,31 @@ def _trim_packs(module, args):
 
 
 def forward(network, obs, device):
-    if not obs.cards:
+    if isinstance(obs, Observation) and not obs.cards:
         return network(obs.to(device))
-    fight = combat_visible(obs)
     with network.offers.register_forward_pre_hook(_trim_packs):
-        # The second forward paid off for learning, but cost more on rollout batches.
-        if len(fight) <= 256 or fight.all() or not fight.any():
-            return network(crop(obs).to(device))
+        if isinstance(obs, Observation):
+            # The second forward paid off for learning, but cost more on rollout batches.
+            fight = combat_visible(obs)
+            if len(fight) <= 256 or fight.all() or not fight.any():
+                return network(crop(obs).to(device))
+            blocks = {}
+            for kind, mask in ((True, fight), (False, ~fight)):
+                rows = mask.nonzero().flatten()
+                blocks[kind] = crop(tree(lambda t: t.index_select(0, rows), obs))
+            obs = Groups.from_blocks(blocks, fight)
 
-        groups = fight.nonzero().flatten(), (~fight).nonzero().flatten()
         scores, guesses = [], []
-        for rows in groups:
-            part = tree(lambda t: t.index_select(0, rows), obs)
-            s, g = network(crop(part).to(device))
+        for part in obs.blocks.values():
+            s, g = network(part.to(device))
+            if len(obs.blocks) == 1:
+                return s, g
             scores.append(s)
             guesses.append(g)
 
     moves = max(s.shape[1] for s in scores)
     scores = [torch.nn.functional.pad(s, (0, moves - s.shape[1]), value=-torch.inf) for s in scores]
-    order = torch.cat(groups).argsort().to(device)
+    order = obs.order.to(device)
     return torch.cat(scores)[order], torch.cat(guesses)[order]
 
 
@@ -198,7 +261,7 @@ def piece_credit(rewards, guesses, fight, on_map, floors, value_after):
     return credit
 
 
-def split_pieces(moves, ended, after):
+def split_pieces(moves, ended, after, return_rows=False):
     """Return the training batch and the moves still waiting for a boundary."""
     runs = defaultdict(list)
     for i, number in enumerate(moves.number.tolist()):
@@ -238,7 +301,10 @@ def split_pieces(moves, ended, after):
     batch = Batch(tree(lambda x: x[rows], moves.obs), moves.picked[rows], moves.chance[rows],
                   moves.fight[rows], torch.tensor(pieces, dtype=torch.long)[keep], credits[keep], targets[keep])
     pending = torch.tensor(waiting, dtype=torch.long)
-    return batch, Moves(*tree(lambda x: x[pending], moves))
+    waiting = Moves(*tree(lambda x: x[pending], moves))
+    if return_rows:
+        return batch, waiting, rows, pending
+    return batch, waiting
 
 
 def standardize(credits, fight):
@@ -250,33 +316,34 @@ def standardize(credits, fight):
     return result
 
 
-def learn(network, optimizer, batch, device, warmup):
+def learn(network, optimizer, batch, device, warmup, minibatch=MINIBATCH, learned_rows=None):
     network.requires_grad_(not warmup)
     network.value.requires_grad_(True)
     advantages = standardize(batch.credits, batch.fight)
     stats = dict(value_loss=None, fight_entropy=None, outside_entropy=None, kl=0., steps=0, learned=0, pieces=0)
-    if not len(batch.picked):
+    if not len(batch.credits):
         return stats
     learned = set()
     for epoch in range(2):
-        for rows in torch.randperm(len(batch.picked)).split(MINIBATCH):
-            scores, guesses = forward(network, tree(lambda x: x[rows], batch.obs), device)
+        for rows in torch.randperm(len(batch.credits)).split(minibatch):
+            part = batch.rows(rows)
+            scores, guesses = forward(network, part.obs, device)
             chances = scores.softmax(1)
-            new = chances.gather(1, batch.picked[rows, None].to(device)).squeeze(1)
-            before = batch.chance[rows].to(device)
+            new = chances.gather(1, part.picked[:, None].to(device)).squeeze(1)
+            before = part.chance.to(device)
             ratio = new.detach() / before
             kl = (ratio - 1 - ratio.log()).mean().item()
             stats["kl"] = max(stats["kl"], kl)
             if kl > 0.045:
                 return stats
 
-            n = int(batch.fight[rows].sum())
+            n = int(part.fight.sum())
             m = len(rows) - n
-            mask = batch.fight[rows].to(device)
+            mask = part.fight.to(device)
             inside = entropy(chances[mask]) if n else scores.new_zeros(())
             outside = entropy(chances[~mask]) if m else scores.new_zeros(())
             unsure = (n * inside + 5 * m * outside) / len(rows)
-            value = value_loss(guesses, batch.targets[rows].to(device))
+            value = value_loss(guesses, part.targets.to(device))
             policy = ppo_loss(new, before, advantages[rows].to(device))
             loss = total_loss(policy, value, unsure)
             if not torch.isfinite(loss):
@@ -291,7 +358,9 @@ def learn(network, optimizer, batch, device, warmup):
                              outside_entropy=outside.item() if m else None)
             stats["steps"] += 1
             if epoch == 0:
-                learned.update(batch.piece[rows].tolist())
+                if learned_rows is not None:
+                    learned_rows.append(rows)
+                learned.update(part.piece.tolist())
                 stats["learned"] += len(rows)
                 stats["pieces"] = len(learned)
     return stats

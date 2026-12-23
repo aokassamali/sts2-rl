@@ -47,9 +47,9 @@ PAGE = """<!DOCTYPE html>
 <title>Fight training</title>
 <style>
 :root { color-scheme: light; --page: #f7f7f7; --card: #ffffff; --ink: #191919; --muted: #666666;
-  --grid: #e6e6e6; --line: #257de0; --track: #cce3fd; }
+  --grid: #e6e6e6; --line: #257de0; --average: #b4560d; --track: #cce3fd; }
 @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --page: #111111; --card: #191919;
-  --ink: #efefef; --muted: #9c9c9c; --grid: #2e2e2e; --line: #338ced; --track: #0e3d7e; } }
+  --ink: #efefef; --muted: #9c9c9c; --grid: #2e2e2e; --line: #338ced; --average: #ffab62; --track: #0e3d7e; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
 main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; }
@@ -111,9 +111,14 @@ function tile(label, value, note, hero) {
   const c = el("div", null, "card" + (hero ? " hero" : ""));
   c.append(el("div", label, "muted"), el("div", value, "value"), el("p", note, "muted")); $("tiles").append(c);
 }
-function chart(title, note, points, fmt, refs, lo, hi) {
+function chart(title, note, points, fmt, refs, lo, hi, average = []) {
   const card = el("div", null, "card"); card.append(el("h2", title), el("p", note, "muted")); $("charts").append(card);
   if (!points.length) { card.append(el("p", "No data yet.", "muted")); return; }
+  if (average.length) {
+    const plain = el("span", "━ Network"), avg = el("span", "┄ Average");
+    plain.style.color = "var(--line)"; avg.style.color = "var(--average)";
+    card.append(plain, "  ", avg);
+  }
   const W = 480, H = 250, L = 44, R = 54, T = 14, B = 34, ns = "http://www.w3.org/2000/svg";
   const s = document.createElementNS(ns, "svg"); s.setAttribute("viewBox", `0 0 ${W} ${H}`); s.setAttribute("tabindex", "0");
   s.setAttribute("role", "img"); s.setAttribute("aria-label", `${title}. Latest: ${fmt(points[points.length - 1].y)}`);
@@ -126,6 +131,11 @@ function chart(title, note, points, fmt, refs, lo, hi) {
   for (const r of refs) { add("line", {x1: L, x2: W - R, y1: y(r.y), y2: y(r.y), stroke: "var(--muted)", "stroke-width": 1.5, "stroke-dasharray": "6 4"});
     add("text", {x: L + 6, y: y(r.y) + 15}, `${r.name} ${fmt(r.y)}`); }
   add("polyline", {points: points.map(p => `${x(p.x)},${y(p.y)}`).join(" "), fill: "none", stroke: "var(--line)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"});
+  if (average.length) {
+    const a = average[average.length - 1];
+    add("polyline", {points: average.map(p => `${x(p.x)},${y(p.y)}`).join(" "), fill: "none", stroke: "var(--average)", "stroke-width": 2, "stroke-dasharray": "6 4"});
+    add("circle", {cx: x(a.x), cy: y(a.y), r: 4, fill: "var(--average)"});
+  }
   const e = points[points.length - 1];
   add("circle", {cx: x(e.x), cy: y(e.y), r: 5, fill: "var(--line)", stroke: "var(--card)", "stroke-width": 2});
   add("text", {x: x(e.x) + 9, y: y(e.y) + 4, class: "end"}, fmt(e.y));
@@ -134,6 +144,8 @@ function chart(title, note, points, fmt, refs, lo, hi) {
   function show(i) { at = i; const p = points[i]; for (const m of [cross, dot]) m.setAttribute("visibility", "visible");
     cross.setAttribute("x1", x(p.x)); cross.setAttribute("x2", x(p.x)); dot.setAttribute("cx", x(p.x)); dot.setAttribute("cy", y(p.y));
     tip.replaceChildren(el("b", fmt(p.y)), el("span", `after ${span(p.x * 60)}`, "muted")); tip.hidden = false;
+    const a = average.find(a => a.x === p.x);
+    if (a) tip.prepend(el("div", `Average ${fmt(a.y)}`));
     const k = s.clientWidth / W, left = s.offsetLeft + x(p.x) * k; tip.style.top = s.offsetTop + y(p.y) * k - 58 + "px";
     tip.style.left = Math.min(Math.max(4, left - tip.offsetWidth / 2), card.clientWidth - tip.offsetWidth - 4) + "px"; }
   function hide() { tip.hidden = true; for (const m of [cross, dot]) m.setAttribute("visibility", "hidden"); }
@@ -148,7 +160,16 @@ const whole = (x, tick) => tick ? Math.round(100 * x) + "%" : pct(x);
 if (D.tune) {
   const {first, last: end, rules, acts = 1} = D.tune;
   const seeds = first === end ? first : `${first} through ${end}`;
-  const tested = key => net.filter(t => t[key] != null).map(t => ({x: t.minutes, y: t[key]}));
+  const average = D.tests.filter(t => t.player === "average");
+  const tests = D.tests.filter(t => ["network", "untrained", "average"].includes(t.player));
+  function testChart(title, note, value, fmt, refs, lo, hi) {
+    const points = rows => rows.filter(t => value(t) != null).map(t => ({x: t.minutes, y: value(t)}));
+    chart(title, note, points(net), fmt, refs, lo, hi, points(average));
+  }
+  function testTable(head, row) {
+    if (average.length) table("tests", ["Player", ...head], tests.map(t => [t.player, ...row(t)]));
+    else table("tests", head, net.map(row));
+  }
   const number = n => n == null ? "—" : n.toFixed(1);
   const rate = n => n == null ? "—" : pct(n);
   $("tablenote").textContent = `Latest evaluation on ${seeds} at Ascension ${D.tune.ascension ?? 0}`;
@@ -159,40 +180,39 @@ if (D.tune) {
     tile("Reached the boss", rate(last?.reached), seeds);
     tile("HP at the boss", number(last?.boss_hp), "Average on arrival");
     tile("Choices played", compact(D.moves), "While training");
-    chart("Act 1 clears", `${seeds}, favorite move. ${note}.`, tested("clear_rate"), whole, refs, 0, 1);
-    chart("Reached the boss", seeds, tested("reached"), whole, [], 0, 1);
-    chart("Mean floor", seeds, tested("floor"), number, [], 1, 17);
-    chart("HP at the boss", "Among runs reaching the boss", tested("boss_hp"), number, [], 0,
-      Math.max(80, ...net.map(t => t.boss_hp)));
-    const elites = tested("elites_beaten_per_run");
-    chart("Elites beaten per run", seeds, elites, x => x.toFixed(2), [], 0, Math.max(1, ...elites.map(p => p.y)) * 1.1);
+    testChart("Act 1 clears", `${seeds}, favorite move. ${note}.`, t => t.clear_rate, whole, refs, 0, 1);
+    testChart("Reached the boss", seeds, t => t.reached, whole, [], 0, 1);
+    testChart("Mean floor", seeds, t => t.floor, number, [], 1, 17);
+    testChart("HP at the boss", "Among runs reaching the boss", t => t.boss_hp, number, [], 0,
+      Math.max(80, ...tests.map(t => t.boss_hp ?? 0)));
+    testChart("Elites beaten per run", seeds, t => t.elites_beaten_per_run, x => x.toFixed(2), [], 0,
+      Math.max(1, ...tests.map(t => t.elites_beaten_per_run ?? 0)) * 1.1);
     $("groupTitle").textContent = "Wins by boss";
     table("groups", ["Boss", "Assigned", "Reached", "Wins"], Object.entries(last?.bosses || {}).map(([name, b]) =>
       [name.toLowerCase().replaceAll("_", " "), b.assigned, b.reached, b.wins]));
-    table("tests", ["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Elites fought/run",
+    testTable(["Trained for", "Choices", "Cleared", "Reached boss", "Floor", "Boss HP", "Elites fought/run",
       "Beaten/run", "Taken/offered", "Healed", "Stalls", "Errors"],
-      net.map(t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
+      t => [span(t.minutes * 60), compact(t.moves), rate(t.clear_rate), rate(t.reached), number(t.floor),
         number(t.boss_hp), number(t.elites_fought_per_run), number(t.elites_beaten_per_run),
-        t.elite_offers == null ? "—" : t.elites_taken + "/" + t.elite_offers, rate(t.heal_rate), t.stalled, t.errors]));
+        t.elite_offers == null ? "—" : t.elites_taken + "/" + t.elite_offers, rate(t.heal_rate), t.stalled, t.errors]);
   } else {
     const earlier = Array.from({length: acts - 1}, (_, i) => i);
     tile("Win rate", rate(last?.win_rate), seeds, true);
     for (const i of earlier) tile(`Act ${i+1} clears`, rate(last?.acts[i].clear_rate), seeds);
     tile("Choices played", compact(D.moves), "While training");
-    chart(`Wins (Act ${acts} clears)`, seeds, tested("win_rate"), whole, [], 0, 1);
+    testChart(`Wins (Act ${acts} clears)`, seeds, t => t.win_rate, whole, [], 0, 1);
     for (const i of earlier) {
-      const points = net.filter(t => t.acts[i].clear_rate != null).map(t => ({x: t.minutes, y: t.acts[i].clear_rate}));
-      chart(`Act ${i+1} clears`, seeds, points, whole, [], 0, 1);
+      testChart(`Act ${i+1} clears`, seeds, t => t.acts[i].clear_rate, whole, [], 0, 1);
     }
-    chart("Mean floor", seeds, tested("floor"), number, [], 1, 17 * acts);
+    testChart("Mean floor", seeds, t => t.floor, number, [], 1, 17 * acts);
     $("groupTitle").textContent = "Progress by act";
     table("groups", ["Act", "Entered", "Reached boss", "Cleared", "Elites fought/entry", "Beaten/entry",
       "Taken/offered", "Healed"], (last?.acts || []).map(a => [a.act, rate(a.reached), rate(a.reached_boss),
         rate(a.clear_rate), number(a.elites_fought_per_run), number(a.elites_beaten_per_run),
         a.elites_taken + "/" + a.elite_offers, rate(a.heal_rate)]));
-    table("tests", ["Trained for", "Choices", ...earlier.map(i => `Act ${i+1} clears`), "Wins", "Floor", "Stalls", "Errors"],
-      net.map(t => [span(t.minutes * 60), compact(t.moves), ...earlier.map(i => rate(t.acts[i].clear_rate)),
-        rate(t.win_rate), number(t.floor), t.stalled, t.errors]));
+    testTable(["Trained for", "Choices", ...earlier.map(i => `Act ${i+1} clears`), "Wins", "Floor", "Stalls", "Errors"],
+      t => [span(t.minutes * 60), compact(t.moves), ...earlier.map(i => rate(t.acts[i].clear_rate)),
+        rate(t.win_rate), number(t.floor), t.stalled, t.errors]);
   }
   const won = D.log.filter(r => r.ended > r.errors).map(r => ({x: r.minutes, y: r.wins / (r.ended - r.errors)}));
   chart(acts === 1 ? "Practice clears" : "Practice wins", "Completed runs, excluding errors", won, whole, [], 0, 1);
