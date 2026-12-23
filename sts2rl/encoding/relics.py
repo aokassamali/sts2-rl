@@ -18,5 +18,4 @@ class RelicEncoder(nn.Module):
         features = torch.cat([ids, counters], dim=2)     # [batch, relics, 33]
         present = relic_ids != 0
         vectors = self.project(features)
-        # The bias in project gives empty slots nonzero numbers, so clear them.
         return vectors.masked_fill(~present.unsqueeze(-1), 0), present

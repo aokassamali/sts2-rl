@@ -134,13 +134,11 @@ class EnemyEncoder(nn.Module):
             intent_hits.unsqueeze(-1),
         ], dim=-1)
         intent_vectors = self.intent_mlp(intent_features)
-        # A linear layer's bias can make a zero input nonzero. Mask after the MLP.
         intent_vectors = intent_vectors * intent_mask.unsqueeze(-1)
         pooled_intents = intent_vectors.sum(dim=2)
 
         pooled_powers = self.power_encoder(power_ids, power_amounts)
 
-        # An enemy with no intents or powers still has its own slot.
         enemy_mask = enemy_ids != 0
         enemy_features = torch.cat([
             self.enemy(enemy_ids), pooled_intents, pooled_powers,

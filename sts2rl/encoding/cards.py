@@ -46,7 +46,6 @@ class CardEncoder(nn.Module):
         self.project = nn.Linear(32 + 8 + 4 + 3 + 8, 64)
 
     def forward(self, card_ids, types, targets, numbers, effect_ids, amounts):
-        # Each amount scales its own effect vector. Sum over effects, never cards.
         weighted = self.effect(effect_ids) * amounts.unsqueeze(-1) / 10
         effects = weighted.sum(dim=2)
         features = torch.cat([
@@ -54,7 +53,6 @@ class CardEncoder(nn.Module):
             numbers, effects,
         ], dim=-1)
 
-        # Unplayable cards still exist. Only padding is absent.
         present = card_ids != 0
         vectors = self.project(features)
         return vectors.masked_fill(~present.unsqueeze(-1), 0), present

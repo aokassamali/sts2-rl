@@ -18,6 +18,5 @@ class SituationEncoder(nn.Module):
 
     def forward(self, choice, event, boss, asked_key, asked_relic):
         """Take five [batch] tensors of IDs. Return [batch, 64]."""
-        # Two empty rows and no bias add exactly zero when nothing asked.
         asked = torch.cat([self.key(asked_key), self.relic(asked_relic)], dim=1)  # [batch, 48]
         return self.choice(choice) + self.event(event) + self.boss(boss) + self.project(asked)

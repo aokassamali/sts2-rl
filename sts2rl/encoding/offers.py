@@ -14,9 +14,11 @@ def option_packs(card_packs, options=16):
 
 
 class OfferEncoder(nn.Module):
+    """An option gets the same pack vector as its cards, so the network can match them."""
+
     def __init__(self, enchantment_count):
         super().__init__()
-        self.price = nn.Linear(1, 64, bias=False)            # no bias: a free card adds nothing
+        self.price = nn.Linear(1, 64, bias=False)
         self.pack = nn.Embedding(17, 64, padding_idx=0)      # packs 1 to 16, 0 = not in a pack
         self.enchantment = nn.Embedding(enchantment_count, 64, padding_idx=0)
 
@@ -24,6 +26,5 @@ class OfferEncoder(nn.Module):
         """Return cards [batch, cards, 64] and options [batch, options, 64], same shapes as before."""
         prices = (card_prices / 100).unsqueeze(-1)           # [batch, cards, 1]
         cards = cards + self.price(prices) + self.pack(card_packs) + self.enchantment(card_enchants)
-        # The same pack vector goes on the option, which is how it finds its cards.
         options = options + self.pack(option_packs)
         return cards, options

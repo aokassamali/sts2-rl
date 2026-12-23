@@ -39,7 +39,6 @@ class CombatTransformer(nn.Module):
         everything = torch.cat([player, cards, enemies, piles,
                                 potions, rooms, options, relics], dim=1)
 
-        # Masks have one True or False per thing, joined in the same order.
         player_mask = torch.ones(player.shape[0], 1, dtype=torch.bool,
                                  device=player.device)
         # An empty pile is still real: it says a reshuffle is coming.
@@ -75,7 +74,6 @@ class MoveScorer(nn.Module):
 
         pair = torch.cat([cards, targets], dim=2)        # [batch, moves, 128]
         scores = self.score(pair).squeeze(-1)            # [batch, moves]
-        # Softmax gives minus infinity a chance of exactly 0. Any other number leaks.
         return scores.masked_fill(~move_mask, float("-inf"))
 
 
@@ -92,7 +90,6 @@ class ValueHead(nn.Module):
 
     def forward(self, out):
         """Take the transformer's [batch, things, 64] and return [batch] guesses."""
-        # The player is the one slot that is never padding.
         player = out[:, 0]                       # [batch, 64]
         return self.value(player).squeeze(-1)    # [batch]
 

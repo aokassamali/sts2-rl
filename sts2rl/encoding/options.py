@@ -10,7 +10,7 @@ class OptionEncoder(nn.Module):
         super().__init__()
         self.kind = nn.Embedding(kind_count, 8, padding_idx=0)
         self.key = nn.Embedding(1024, 16, padding_idx=0)
-        self.relic = relic_encoder.relic         # the same embedding, not a copy
+        self.relic = relic_encoder.relic
         self.potion = potion_encoder.potion
         self.project = nn.Linear(8 + 16 + 32 + 32 + 4, 64)
 
@@ -23,7 +23,6 @@ class OptionEncoder(nn.Module):
             self.kind(kinds), self.key(keys),
             self.relic(relic_ids), self.potion(potion_ids), amounts,
         ], dim=2)                                        # [batch, options, 92]
-        # Every real option has a kind, even when all other inputs are 0.
         present = kinds != 0
         vectors = self.project(features)
         return vectors.masked_fill(~present.unsqueeze(-1), 0), present
