@@ -35,7 +35,7 @@ class CheckSim(RunSim):
     def digests(self):
         # Result belongs to the preceding move. Check it separately, relative to the restart.
         fields = [self.frame[k].reshape(self.slots, -1).view(np.uint8)
-                  for k in self._frame.names if k not in ("result", "saved")]
+                  for k in self._frame.names if k not in ("result", "boss_result", "boss_hp", "saved")]
         return [hashlib.sha256(row).digest() for row in np.concatenate(fields, axis=1)]
 
     def batch(self, games):
@@ -87,7 +87,9 @@ def play(sim, net, games, counts, replay=None):
             assert r.decisions == len(trace[n]) + 1, r
             pos = games[n].position if isinstance(games[n], Restart) else None
             assert (r.start, r.bosses_at_start) == ((pos.id, pos.bosses_beaten) if pos else (None, 0))
-            trace[n].append((hashes[i], moves[i], (r.outcome, r.hp, r.max_hp, r.floor, r.act, r.bosses_beaten)))
+            assert r.boss_step_at_start == (pos.boss_step if pos else 0)
+            result = (r.outcome, r.hp, r.max_hp, r.floor, r.act, r.bosses_beaten, r.boss_step, r.boss_lost, r.boss_share)
+            trace[n].append((hashes[i], moves[i], result))
             if r.ended:
                 ends[r.outcome] += 1
     print(f"games={len(games)} decisions={sum(map(len, trace.values()))} outcomes={dict(ends)}", flush=True)

@@ -211,9 +211,9 @@ def play_batch(network, sim, obs, device, bosses, waiting=None, elites=None, poo
         # following may already show Neow for a different seed.
         rewards = []
         for i, (r, floor) in enumerate(zip(results, floors)):
-            boss = r.bosses_beaten if r.bosses_beaten > max(bosses[i], r.bosses_at_start) else 0
-            rewards.append(run_reward(r.floor - floor, boss))
-            bosses[i] = 0 if r.ended else r.bosses_beaten
+            boss = r.boss_step if r.boss_step > max(bosses[i], r.boss_step_at_start) else 0
+            rewards.append(run_reward(r.floor - floor, boss, r.boss_lost, r.boss_share))
+            bosses[i] = 0 if r.ended else r.boss_step
         next_fight = in_fight(following, kinds)
         if elites is not None:
             for i in elites.observe(following, sim.current_seeds, next_fight):

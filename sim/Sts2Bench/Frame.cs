@@ -121,6 +121,9 @@ sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascensi
 
     public readonly RunArrays? Run = runs ? new RunArrays(layout, n, size) : null;
     public readonly RunSaves? Saves = saves > 0 ? new RunSaves(layout, n, saves) : null;
+    // Append to the run protocol, preserving the original result and observation layouts.
+    private readonly int[,]? bossResult = runs ? layout.Add("boss_result", new int[n, 4]) : null;
+    private readonly int[,,]? bossHp = runs ? layout.Add("boss_hp", new int[n, size.Enemies, 3]) : null;
 
     public void Card(int row, int col, CardModel card, Catalog.Preview preview, CardZone location,
         bool playable, bool selected)
@@ -205,6 +208,24 @@ sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascensi
         {
             result[row, 5] = act;
             result[row, 6] = bosses;
+        }
+    }
+
+    public void BossStep(int row, int step) => bossResult![row, 0] = step;
+
+    public void BossLoss(int row, int boss, int removed, int full, IReadOnlyList<Creature> enemies)
+    {
+        bossResult![row, 1] = boss;
+        bossResult[row, 2] = removed;
+        bossResult[row, 3] = full;
+        // Raw terminal HP for checking the reward. The observation may already
+        // belong to another game. Only the diagnostic snapshot has a size limit.
+        for (int i = 0; i < Math.Min(enemies.Count, size.Enemies); i++)
+        {
+            var enemy = enemies[i];
+            bossHp![row, i, 0] = Catalog.Enemy[enemy.Monster!.Id];
+            bossHp[row, i, 1] = enemy.CurrentHp;
+            bossHp[row, i, 2] = enemy.MaxHp;
         }
     }
 

@@ -16,7 +16,7 @@ from sts2rl.agents.fight_net import CHECKPOINT, copy_fight_weights
 from sts2rl.loss import total_loss
 from sts2rl.model import RunNet
 from sts2rl.progress import write_page
-from sts2rl.reward import run_reward
+from sts2rl.reward import LOSS_REWARD, run_reward
 from sts2rl.run_stats import LATER_ELITES, EliteFights, EvaluationStats
 from sts2rl.run_training import Batch, in_fight, learn, piece_credit, play_batch, split_pieces, standardize
 from sts2rl.sim import BENCH, Observation, RunResult, RunSim
@@ -31,11 +31,13 @@ class Script:
                  "room_type": {"elite": 3, "boss": 7}, "option_kind": {"heal": 1}}
     enemy_vocab = {"enemy": {"MONSTER." + e: i for i, e in enumerate(ELITES + LATER_ELITES, 2)}}
 
-    def __init__(self, screens, floors, guesses, ends, forced=(), beaten=None):
+    def __init__(self, screens, floors, guesses, ends, forced=(), beaten=None, steps=None, losses=None):
         self.i = self.number = 0
         self.ends = ends
         self.bosses = [0]
         self.beaten = beaten
+        self.steps = steps
+        self.losses = losses or {}
         self.floors = floors
         n = len(screens) + 1
         ids = torch.arange(n)
@@ -61,8 +63,10 @@ class Script:
         outcome = self.ends.get(i, 0)
         floor = self.floors[i if outcome else i + 1]
         beaten = self.beaten[i] if self.beaten is not None else int(outcome == 1)
+        lost, share = self.losses.get(i, (0, 0.))
         r = RunResult(self.number, str(self.number), outcome, 0, 80, floor, i + 1, "bad" if outcome == 4 else None,
-                      bosses_beaten=beaten)
+                      bosses_beaten=beaten, boss_step=beaten if self.steps is None else self.steps[i],
+                      boss_lost=lost, boss_share=share)
         self.number += int(r.ended)
         self.i += 1
         return self.current(), [r]
@@ -85,7 +89,7 @@ class BossTests(unittest.TestCase):
         def restarted(move):
             obs, (r,) = step(move)
             if r.number == 1:
-                r = r._replace(start=42, bosses_at_start=1)
+                r = r._replace(start=42, bosses_at_start=1, boss_step_at_start=1)
             return obs, [r]
 
         with patch.object(sim, "step", restarted):
@@ -108,15 +112,43 @@ class BossTests(unittest.TestCase):
 
     def test_three_bosses_and_a_recycled_slot(self):
         sim = Script("MFRMFRMFF", [1, 17, 17, 18, 33, 34, 34, 48, 17], [0.] * 9, {7: 1, 8: 2},
-                     beaten=[0, 1, 1, 1, 2, 2, 2, 3, 1])
+                     beaten=[0, 1, 1, 1, 2, 2, 2, 3, 1], steps=[0, 1, 1, 1, 2, 2, 2, 4, 1])
         moves, _, _ = sim.play(9)
-        torch.testing.assert_close(moves.reward, torch.tensor([.32, .2, .02, .3, 1.02, 0, .28, 3., .2]))
-        self.assertAlmostEqual(moves.reward[:8].sum().item(), .2 + 1 + 3 + 47 * .02, places=5)
+        torch.testing.assert_close(moves.reward, torch.tensor([.32, .2, .02, .3, 1.02, 0, .28, 5., .2]))
+        self.assertAlmostEqual(moves.reward[:8].sum().item(), .2 + 1 + 5 + 47 * .02, places=5)
+
+    def test_both_final_bosses_paid_once_on_the_killing_move(self):
+        sim = Script("FRFRFMFF", [17, 17, 33, 33, 48, 48, 49, 49], [0.] * 8, {7: 1},
+                     beaten=[1, 1, 2, 2, 2, 2, 2, 3], steps=[1, 1, 2, 2, 3, 3, 3, 4])
+        first, _, _ = sim.play(5)
+        last, _, _ = sim.play(3)
+        torch.testing.assert_close(first.reward, torch.tensor([.2, .32, 1., .30, 2.]))
+        torch.testing.assert_close(last.reward, torch.tensor([.02, 0., 5.]))
+
+    def test_restart_from_second_final_boss(self):
+        sim = Script("MFF", [48, 49, 49], [0.] * 3, {2: 1}, beaten=[2, 2, 3], steps=[3, 3, 4])
+        step = sim.step
+
+        def restarted(move):
+            obs, (r,) = step(move)
+            return obs, [r._replace(start=42, bosses_at_start=2, boss_step_at_start=3)]
+
+        with patch.object(sim, "step", restarted):
+            moves, _, _ = sim.play(3)
+        torch.testing.assert_close(moves.reward, torch.tensor([.02, 0., 5.]))
+
+    def test_only_terminal_boss_deaths_pay_for_damage(self):
+        for boss in range(5):
+            with self.subTest(boss=boss):
+                sim = Script("FFF", [17, 17, 9], [0.] * 3, {1: 2, 2: 2},
+                             losses={1: (boss, .625)} if boss else {})
+                moves, _, _ = sim.play(3)
+                torch.testing.assert_close(moves.reward, torch.tensor([0., LOSS_REWARD[boss] * .625, 0.]))
 
     def test_act_one_matches_the_won_flag(self):
         sim = Script("MFMF", [16, 17, 16, 17], [0.] * 4, {1: 1, 3: 2})
         moves, _, _ = sim.play(4)
-        expected = [run_reward(floors, win) for floors, win in [(1, False), (0, True), (1, False), (0, False)]]
+        expected = [run_reward(floors, win, 0, 0) for floors, win in [(1, False), (0, True), (1, False), (0, False)]]
         self.assertTrue(torch.equal(moves.reward, torch.tensor(expected)))
 
 
@@ -175,7 +207,7 @@ class EliteTests(unittest.TestCase):
                 sim.obs.enemies["enemy_ids"][0, 0] = 2
                 elites = EliteFights(sim, .25)
                 moves, ended, _ = sim.play(3, elites=elites)
-                torch.testing.assert_close(moves.reward, torch.tensor([run_reward(0, outcome == 1), 0, 0]))
+                torch.testing.assert_close(moves.reward, torch.tensor([run_reward(0, outcome == 1, 0, 0), 0, 0]))
                 self.assertEqual(elites.finish(ended), 0)
                 self.assertFalse(elites.active)
 

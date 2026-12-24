@@ -53,12 +53,14 @@ class FullRunTests(unittest.TestCase):
             seen = set()
             while True:
                 obs, (r,) = sim.step([random_move(obs, rng)])
+                self.assertEqual((r.boss_lost, r.boss_share), (0, 0))
                 if r.ended:
                     break
                 if r.act != 3:
                     self.assertEqual(obs.run["boss2"].item(), 0)
                     continue
                 self.assertEqual(r.bosses_beaten, 2)
+                self.assertEqual(r.boss_step, 2 if r.floor <= 48 else 3)
                 self.assertEqual(obs.run["boss2"].item(), sim.encounters.index("QUEEN_BOSS") + 1)
                 # Check every choice, including the card pick that opens the second fight.
                 expected = "AEONGLASS_BOSS" if r.floor <= 48 else "QUEEN_BOSS"
@@ -73,7 +75,56 @@ class FullRunTests(unittest.TestCase):
                     else:
                         self.assertFalse(rooms.any())
             self.assertEqual((r.outcome, r.floor, r.bosses_beaten), (1, 48 + 1, 3), r)
+            self.assertEqual(r.boss_step, 4)
             self.assertEqual(seen, {34, 47, 48, 49})
+
+    def test_kin_loss_counts_the_removed_follower_and_resets_between_games(self):
+        # Seed 2 reaches the Kin with all three enemies at full health.
+        with RunSim([(2, 600), (2, 600), (1, 600)], slots=1) as sim:
+            obs = sim.reset()
+            for seed, stop_at, expected in [(2, 2, 104 / 307), (2, 3, 0.), (1, 0, 0.)]:
+                rng = random.Random(seed)
+                while True:
+                    living = int(obs.enemies["enemy_ids"].count_nonzero())
+                    at_boss = living and not obs.run["room_types"].any()
+                    if at_boss and living <= stop_at and obs.moves[2][0, 0]:
+                        move = 0  # Pass until death. One follower died, or we never attacked.
+                    else:
+                        move = random_move(obs, rng)
+                    obs, (r,) = sim.step([move])
+                    if r.ended:
+                        break
+                    self.assertEqual((r.boss_step, r.boss_lost, r.boss_share), (0, 0, 0))
+                self.assertEqual((r.outcome, r.boss_step, r.boss_lost), (2, 0, int(seed == 2)))
+                # 59 + 58 + 190 at entry. In the first game 47 + 156 remain.
+                self.assertAlmostEqual(r.boss_share, expected)
+
+    def test_boss_health_across_form_changes(self):
+        with RunSim([(0, 980), (4, 2400)], slots=1, acts=3) as sim:
+            # The Giant's real bar is empty. Its explosion kills the player.
+            rng = random.Random(0)
+            obs = sim.reset()
+            while True:
+                before = obs
+                obs, (r,) = sim.step([random_move(obs, rng)])
+                if r.ended:
+                    break
+            self.assertGreater(before.enemies["enemy_stats"][0, 0, 1], 999000000)
+            self.assertEqual((r.outcome, r.boss_lost, r.boss_share), (2, 1, 1.))
+
+            # Stop attacking Test Subject as soon as the second bar appears.
+            rng = random.Random(4)
+            subject = sim.enemy_vocab["enemy"]["MONSTER.TEST_SUBJECT"]
+            while True:
+                before = obs
+                second = obs.enemies["enemy_ids"][0, 0] == subject and obs.enemies["enemy_stats"][0, 0, 1] == 200
+                move = 0 if second and obs.moves[2][0, 0] else random_move(obs, rng)
+                obs, (r,) = sim.step([move])
+                if r.ended:
+                    break
+            self.assertEqual(before.enemies["enemy_stats"][0, 0, :2].tolist(), [200, 200])
+            self.assertEqual((r.outcome, r.boss_step, r.boss_lost), (2, 2, 4))
+            self.assertAlmostEqual(r.boss_share, 100 / (100 + 200 + 300))
 
     def test_first_act_frames(self):
         # Compare the original wire arrays, including raw player stats and padding.
@@ -88,6 +139,7 @@ class FullRunTests(unittest.TestCase):
                 moves.append(rng.choice(np.flatnonzero(frame["move_mask"][0])))
                 frame = sim._exchange([moves[-1]])
             self.assertEqual(frame["result"][0, 0], 1)
+            self.assertEqual(frame["boss_result"].tolist(), [[1, 0, 0, 0]])
             win = frame["result"][0, 1:]
 
         with RunSim([(7, 99999)], slots=1, acts=3) as sim:
@@ -127,6 +179,8 @@ class FullRunTests(unittest.TestCase):
                     old_choice = obs.run["choice"].item()
                     obs, (r,) = sim.step([random_move(obs, rng)])
                     self.assertIsNone(r.error)
+                    self.assertEqual(r.boss_step, 4 if r.bosses_beaten == 3 else r.bosses_beaten)
+                    self.assertEqual((r.boss_lost, r.boss_share), (0, 0))
                     if r.bosses_beaten != beaten:
                         self.assertEqual(old_choice, kinds["fight"])
                         self.assertEqual(r.bosses_beaten, beaten + 1)
@@ -211,6 +265,11 @@ class FullRunTests(unittest.TestCase):
                 for r in results:
                     if r and r.ended:
                         ended[r.seed] = r.outcome, r.act, r.bosses_beaten
+                        if r.seed == "2":
+                            self.assertEqual((r.boss_step, r.boss_lost), (1, 2))
+                            self.assertAlmostEqual(r.boss_share, (321 - 135) / 321)
+                        else:
+                            self.assertEqual((r.boss_lost, r.boss_share), (0, 0))
             self.assertEqual(slots, 9)
             self.assertEqual(faces, 134)  # Calamity and Snecko Eye
             self.assertEqual(cards, 117)  # Headbutt shows the discard pile beside the hand.

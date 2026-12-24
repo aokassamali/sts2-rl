@@ -31,6 +31,28 @@ def _practice(rows, acts):
         return dict(acts=[n / played for n in decisions], restarts=restarts)
 
 
+def _bosses(rows, acts, ascension):
+    """Weight each update's mean by deaths, omitting updates before measurement."""
+    rows = [r for r in rows if r.get("boss_deaths_1") not in (None, "")]
+    if not rows:
+        return
+    names = {1: "Act 1"}
+    if acts >= 2:
+        names[2] = "Act 2"
+    if acts == 3:
+        if ascension == 10:
+            names[3] = "First final"
+        names[4] = "Last"
+    losses = []
+    for boss, name in names.items():
+        counts = [int(r[f"boss_deaths_{boss}"]) for r in rows]
+        deaths = sum(counts)
+        total = sum(n * float(r[f"boss_share_{boss}"]) for n, r in zip(counts, rows) if n)
+        losses.append(dict(name=name, deaths=deaths, share=total / deaths if deaths else None))
+    kills = sum(int(r["first_final_kills"]) for r in rows) if 3 in names else None
+    return dict(losses=losses, first_final_kills=kills)
+
+
 def write_page(folder, state, seconds, limit, tune=None):
     """state is training, testing, finished, stopped or crashed."""
     log = folder / "log.csv"
@@ -46,6 +68,7 @@ def write_page(folder, state, seconds, limit, tune=None):
     if tune:
         data["tune"] = tune
         data["practice"] = _practice(rows, tune.get("acts", 1))
+        data["bosses"] = _bosses(rows, tune.get("acts", 1), tune.get("ascension", 0))
     page = folder / "progress.tmp"
     template = PAGE
     if tune:
@@ -241,6 +264,16 @@ if (D.tune) {
     table("restarts", ["Start", "Tries", "Won"], D.practice.restarts.map(r =>
       [r.kind.replaceAll("_", " ").replace("act", "Act ").replace("final", "Final"),
         r.tries.toLocaleString(), r.tries ? pct(r.wins / r.tries) : "—"]));
+  }
+  if (D.bosses) {
+    const card = el("div", null, "card"), grid = el("table");
+    grid.id = "bossLosses";
+    const kills = D.bosses.first_final_kills;
+    const note = "Full games since tracking began" + (kills == null ? "" : " · First final boss kills " + kills.toLocaleString());
+    card.append(el("h2", "Boss fights in training"), el("p", note, "muted"), grid);
+    $("charts").append(card);
+    table("bossLosses", ["Boss", "Deaths", "Mean HP removed on loss"],
+      D.bosses.losses.map(b => [b.name, b.deaths.toLocaleString(), rate(b.share)]));
   }
   function practice(title, note, key, digits) {
     const points = D.log.filter(r => r[key] != null).map(r => ({x: r.minutes, y: r[key]}));

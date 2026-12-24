@@ -73,6 +73,13 @@ def rollout(network, sim, state, device, version, acts=1, pool=None):
     if acts > 1:
         for act in range(1, acts + 1):
             counts[f"ended_act_{act}"] = sum(r.act == act for r in full)
+    # A single final boss goes straight from step 2 to step 4.
+    double = acts == 3 and sim.ascension == 10
+    counts["first_final_kills"] = sum(r.boss_step >= 3 for r in full) if double else 0
+    for boss in range(1, 5):
+        shares = [r.boss_share for r in full if r.boss_lost == boss]
+        counts[f"boss_deaths_{boss}"] = len(shares)
+        counts[f"boss_share_sum_{boss}"] = sum(shares)
     counts["restart_errors"] = sum(r.outcome == 4 for r in restarts)
     counts["restart_stalled"] = sum(r.outcome == 3 for r in restarts)
     if pool is not None:
@@ -80,7 +87,7 @@ def rollout(network, sim, state, device, version, acts=1, pool=None):
     # Count all newly played decisions, including forced moves and unfinished pieces.
     run = moves.obs.run
     if "act" in run:
-        boss = sim.run_vocab["room_type"]["boss"] if acts == 3 and sim.ascension == 10 else None
+        boss = sim.run_vocab["room_type"]["boss"] if double else None
         fighting_boss = boss_fights(run, moves.fight, boss)[previous:]
         for act in range(1, acts + 1):
             here = run["act"][previous:] == act

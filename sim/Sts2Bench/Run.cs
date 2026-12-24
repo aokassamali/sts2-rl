@@ -1,6 +1,7 @@
 using Sts2Sim.Core.Combat;
 using Sts2Sim.Core.Commands;
 using Sts2Sim.Core.Content;
+using Sts2Sim.Core.Entities.Creatures;
 using Sts2Sim.Core.Entities.Merchant;
 using Sts2Sim.Core.Entities.Players;
 using Sts2Sim.Core.Events;
@@ -9,6 +10,7 @@ using Sts2Sim.Core.Models;
 using Sts2Sim.Core.Models.Cards;
 using Sts2Sim.Core.Models.Characters;
 using Sts2Sim.Core.Models.Events;
+using Sts2Sim.Core.Models.Monsters;
 using Sts2Sim.Core.Rewards;
 using Sts2Sim.Core.Rooms;
 using Sts2Sim.Core.Runs;
@@ -34,6 +36,9 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private (int Act, int Id, int Second) boss;
     private bool atSecondBoss;
     private int bossesBeaten;
+    private int bossStep;
+    private int bossLost;
+    private IReadOnlyList<Creature>? bossEnemies;
     private int Act => run.CurrentActIndex + 1;
     private int decisions;
     private (EventModel Event, int Key)? lastOption;
@@ -52,6 +57,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             bossesBeaten = start.Bosses;
             lastSave = start.Kind;
             atSecondBoss = start.Kind == SaveKind.FinalBoss2;
+            bossStep = atSecondBoss ? 3 : bossesBeaten;
         }
         else
         {
@@ -78,9 +84,20 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     {
         if (run.CurrentRoom is CombatRoom { Encounter: { } encounter } combat)
             coverage?.Visit(Act, combat.RoomType.ToString(), encounter.IdEntry);
-        if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss, Engine.Won: true } room)
+        if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss } room)
         {
-            if (run.Map.SecondBossMapPoint is { } second && run.CurrentMapPoint != second)
+            bool firstOfTwo = run.Map.SecondBossMapPoint is { } second && run.CurrentMapPoint != second;
+            int step = Act == 3 && !firstOfTwo ? 4 : Act;
+            if (!room.Engine.Won)
+            {
+                // The driver pops this room before reporting game over. SpawnedEnemies
+                // retains dead enemies and includes any that joined during the fight.
+                bossLost = step;
+                bossEnemies = state.SpawnedEnemies;
+                return;
+            }
+            bossStep = step;
+            if (firstOfTwo)
             {
                 // RunDriver resolves victory effects and travel. Its next choice is still in this act.
                 atSecondBoss = true;
@@ -132,8 +149,36 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         return decisions >= cap ? 3 : 0;
     }
 
-    public void Result(Frame frame, int row, int outcome) =>
+    public void Result(Frame frame, int row, int outcome)
+    {
         frame.Result(row, outcome, player.Creature, run.TotalFloor, decisions, Act, bossesBeaten);
+        frame.BossStep(row, bossStep);
+        if (outcome != 2 || bossEnemies == null) return;
+        int left = 0, full = 0;
+        foreach (var enemy in bossEnemies)
+        {
+            var hp = BossHealth(enemy);
+            left += hp.Left;
+            full += hp.Full;
+        }
+        frame.BossLoss(row, bossLost, Math.Clamp(full - left, 0, full), full, bossEnemies);
+    }
+
+    private static (int Left, int Full) BossHealth(Creature enemy)
+    {
+        if (enemy.Monster is TestSubject subject)
+        {
+            // One creature, three successive bars. At 0 HP awaiting revival its
+            // maximum still identifies the bar just emptied.
+            int first = subject.FirstFormHp, second = subject.SecondFormHp, third = subject.ThirdFormHp;
+            int future = enemy.MaxHp == first ? second + third : enemy.MaxHp == second ? third : 0;
+            return (enemy.CurrentHp + future, first + second + third);
+        }
+        // After knockout the Giant sets both HP values to 999999999 until it explodes.
+        if (enemy.Monster is WaterfallGiant giant && enemy.MaxHp > giant.MaxInitialHp)
+            return (0, giant.MaxInitialHp);
+        return (enemy.CurrentHp, enemy.MaxHp);
+    }
 
     public void Observe(Frame frame, int row)
     {

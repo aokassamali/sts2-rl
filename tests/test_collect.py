@@ -41,7 +41,7 @@ class CollectorTests(unittest.TestCase):
             obs, (r,) = step(move)
             sim.attempts = [SaveAttempt(1, "act2_boss", 0, 0)] if sim.i == 4 else []
             if r.seed == game.seed:
-                r = r._replace(start=game.position, bosses_at_start=1, act=2)
+                r = r._replace(start=game.position, bosses_at_start=1, boss_step_at_start=1, act=2)
             return obs, [r]
 
         state = State(sim.current(), [0], EliteFights(sim, .25, acts=2))
@@ -59,6 +59,29 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual((second["restarts_ended_act2_start"], second["restarts_won_act2_start"]), (1, 1))
         self.assertEqual(second["saves_refused"], 1)
         self.assertFalse(state.elites.beaten or state.elites.fought or state.elites.active)
+
+    def test_boss_counts_exclude_restarts_and_distinguish_a_single_final_boss(self):
+        for level in (0, 10):
+            with self.subTest(level=level):
+                # A win, a full loss to the last boss and a restart loss there.
+                prior = 3 if level == 10 else 2
+                sim = Script("FFF", [49] * 3, [0.] * 3, {0: 1, 1: 2, 2: 2}, beaten=[3, 2, 2],
+                             steps=[4, prior, prior], losses={1: (4, .25), 2: (4, .75)})
+                sim.ascension = level
+                step = sim.step
+
+                def play(move):
+                    obs, (r,) = step(move)
+                    if r.number == 2:
+                        r = r._replace(start=7, bosses_at_start=2, boss_step_at_start=prior)
+                    return obs, [r]
+
+                state = State(sim.current(), [0], EliteFights(sim, acts=3))
+                with patch.object(sim, "step", play), patch("sts2rl.run_training.STEPS", 3):
+                    _, counts, _ = rollout(network, sim, state, "cpu", 1, 3)
+                self.assertEqual(counts["first_final_kills"], 2 if level == 10 else 0)
+                self.assertEqual((counts["boss_deaths_4"], counts["boss_share_sum_4"]), (1, .25))
+                self.assertEqual(counts["boss_deaths_3"], 0)
 
     def test_rollout_matches_reference_across_rounds(self):
         sim = games()

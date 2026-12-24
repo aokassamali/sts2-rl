@@ -103,6 +103,10 @@ class Position(NamedTuple):
     floor: int
     bosses_beaten: int
 
+    @property
+    def boss_step(self):
+        return 3 if self.kind == "final_boss_2" else self.bosses_beaten
+
 
 class SaveAttempt(NamedTuple):
     number: int
@@ -121,7 +125,11 @@ class Restart:
 
 
 class RunResult(NamedTuple):
-    """Floors count from 1 at Neow. bosses_beaten counts acts cleared, starting on the winning move."""
+    """Floors count from 1 at Neow. bosses_beaten counts acts cleared.
+
+    boss_step counts kills in reward order, skipping 3 for a lone final boss.
+    boss_lost and boss_share apply only on a death in that boss fight.
+    """
 
     number: int
     seed: str
@@ -135,6 +143,10 @@ class RunResult(NamedTuple):
     bosses_beaten: int = 0
     start: int | None = None
     bosses_at_start: int = 0
+    boss_step_at_start: int = 0
+    boss_step: int = 0
+    boss_lost: int = 0
+    boss_share: float = 0.
 
     @property
     def ended(self):
@@ -223,12 +235,13 @@ class _Sim:
             self._request["encounter"][row] = -1
             return None
         number, game = item
-        start, bosses = None, 0
+        start, bosses, step = None, 0, 0
         if self._runs and isinstance(game, Restart):
             start = game.position.id if isinstance(game.position, Position) else game.position
             if start not in self.positions:
                 raise ValueError(f"Position {start} is no longer in this simulator's save pool")
             bosses = self.positions[start].bosses_beaten
+            step = self.positions[start].boss_step
             seed, hp, index, deck = game.seed, 0, 2 if game.exact else 1, None
         elif self._runs:
             seed, hp = game if isinstance(game, tuple) else (game, 0)
@@ -254,7 +267,7 @@ class _Sim:
                 if index < 2:
                     raise ValueError(f"Unknown card {card}")
                 ids[i] = index
-        return (number, seed, start, bosses) if self._runs else (number, encounter, seed)
+        return (number, seed, start, bosses, step) if self._runs else (number, encounter, seed)
 
     def _exchange(self, moves=None):
         while self._empty:
@@ -297,6 +310,8 @@ class _Sim:
                 or not self._mask[self._rows, moves].all()):
             raise ValueError("Move forbidden by the current mask")
         data = self._exchange(moves)
+        if self._runs:
+            boss_results = data["boss_result"].tolist()
         results = []
         for i, values in enumerate(data["result"].tolist()):
             game = self._current[i]
@@ -311,7 +326,9 @@ class _Sim:
                 error = f"slot={i}{where} seed={seed} {message}"
             if self._runs:
                 act, bosses = values[5:] or (1, int(values[0] == 1))
-                result = RunResult(*game[:2], *values[:5], error, act, bosses, *game[2:])
+                step, lost, removed, full = boss_results[i]
+                result = RunResult(*game[:2], *values[:5], error, act, bosses, *game[2:],
+                                   step, lost, removed / full if full else 0.)
             else:
                 result = Result(*game, *values, error)
             results.append(result)

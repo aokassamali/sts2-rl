@@ -56,16 +56,20 @@ class RestartTests(unittest.TestCase):
                 moves.append(move(obs, rng))
                 obs, (r,) = sim.step([moves[-1]])
                 self.assertEqual((r.start, r.bosses_at_start), (None, 0))
+                self.assertEqual((r.boss_step_at_start, r.boss_lost, r.boss_share), (0, 0, 0))
                 if r.ended:
                     break
                 if sim.saved:
                     p, = sim.saved
                     self.assertEqual((p.slot, p.number, p.act, p.floor, p.bosses_beaten),
                                      (0, r.number, r.act, r.floor, r.bosses_beaten))
+                    self.assertEqual(r.boss_step, p.boss_step)
                     positions.append(p)
                     screens.append((obs, r.decisions))
             self.assertEqual(r.outcome, 1)
+            self.assertEqual(r.boss_step, 4)
             self.assertEqual(tuple(p.kind for p in positions), KINDS)
+            self.assertEqual([p.boss_step for p in positions], [0, 1, 1, 2, 2, 3])
             self.assertEqual([p.floor for p in positions], [16, 18, 32, 34, 47, 48])
             self.assertEqual([screen.run["choice"].item() for screen, _ in screens],
                              [sim.run_vocab["choice"][k] for k in ("rest", "event", "rest", "event", "rest", "map")])
@@ -82,16 +86,18 @@ class RestartTests(unittest.TestCase):
                 obs, (copy,) = sim.step([action])
                 self.assertEqual((copy.number, copy.start, copy.bosses_at_start, copy.decisions),
                                  (2, positions[2].id, 1, i))
+                self.assertEqual(copy.boss_step_at_start, 1)
                 later.extend(sim.saved)
             self.assertEqual([p.kind for p in later], list(KINDS[3:]))
             self.assertTrue(all(p.number == 2 for p in later))
-            self.assertEqual(copy._replace(number=0, start=None, bosses_at_start=0, seed=r.seed,
+            self.assertEqual(copy._replace(number=0, start=None, bosses_at_start=0, boss_step_at_start=0, seed=r.seed,
                                            decisions=copy.decisions + offset), r)
             torch.testing.assert_close(obs.run, screens[-1][0].run, rtol=0, atol=0)
             self.assertEqual(obs.run["boss"].item(), obs.run["boss2"].item())
             obs, (second,) = sim.step([1])
             self.assertEqual((second.start, second.bosses_at_start, second.bosses_beaten, second.floor),
                              (positions[-1].id, 2, 2, 49))
+            self.assertEqual((second.boss_step_at_start, second.boss_step), (3, 3))
 
     def test_reserved_before_eviction_and_decision_cap(self):
         games = [GAME, GAME, Restart(1, 11), Restart(1, 12)]

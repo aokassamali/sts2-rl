@@ -29,6 +29,11 @@ PRACTICE_COLUMNS = (
     *(f"{prefix}_{kind}" for prefix in ("restarts_ended", "restarts_won", "pool", "deaths") for kind in KINDS),
     *(f"{prefix}_act_{act}" for prefix in ("decisions", "boss_decisions") for act in (1, 2, 3)),
 )
+BOSS_COLUMNS = (
+    *(f"boss_deaths_{boss}" for boss in range(1, 5)),
+    *(f"boss_share_{boss}" for boss in range(1, 5)),
+    "first_final_kills",
+)
 
 
 def merge(blocks):
@@ -125,6 +130,10 @@ def take_batches(get, target, version, waiting, pools=None):
     good = counts["ended"] - counts["errors"]
     beaten = counts.pop("elites_beaten")
     counts["elites_beaten_per_run"] = beaten / good if good else None
+    for boss in range(1, 5):
+        deaths = counts.get(f"boss_deaths_{boss}", 0)
+        total = counts.pop(f"boss_share_sum_{boss}", 0)
+        counts[f"boss_share_{boss}"] = total / deaths if deaths else None
     data, ages = Update(parts), torch.cat(ages)
     data.data_seconds = counts.pop("data_seconds") + (perf_counter() - start)
     return data, ages, counts
@@ -153,7 +162,7 @@ def upgrade_log(path):
     """Append missing columns once. Leave measurements from before they existed blank."""
     if path.exists():
         lines = path.read_text().splitlines()
-        columns = ("bytes_per_decision", "data_seconds", *PRACTICE_COLUMNS)
+        columns = ("bytes_per_decision", "data_seconds", *PRACTICE_COLUMNS, *BOSS_COLUMNS)
         missing = [key for key in columns if lines and key not in lines[0].split(",")]
         if missing:
             temp = path.with_suffix(".tmp")
@@ -167,7 +176,7 @@ def log_update(args, done, counts, stats, warmup, version, seconds, duration, ne
     wait_seconds = counts.pop("wait_seconds")
     data_seconds = stats.pop("data_seconds")
     size = stats.pop("bytes_per_decision")
-    practice = {key: counts.pop(key, 0) for key in PRACTICE_COLUMNS}
+    measurements = {key: counts.pop(key, 0) for key in (*PRACTICE_COLUMNS, *BOSS_COLUMNS)}
     done["moves"] += moves
     done["batches"] += counts.pop("batches")
     done["runs"] += counts["ended"]
@@ -177,7 +186,7 @@ def log_update(args, done, counts, stats, warmup, version, seconds, duration, ne
                warmup=int(warmup), **stats, **counts, moves_per_second=moves / duration,
                ascension=args.ascension, collectors=args.collectors, version=version,
                wait_seconds=wait_seconds, learning_rate=str(args.learning_rate),
-               bytes_per_decision=size, data_seconds=data_seconds, **practice)
+               bytes_per_decision=size, data_seconds=data_seconds, **measurements)
     append(args.folder / "log.csv", row)
     return row
 

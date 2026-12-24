@@ -43,9 +43,10 @@ class LearnerTests(unittest.TestCase):
             append(path, dict(moves=120, learning_rate="0.0001"))
             train_many.upgrade_log(path)
             train_many.upgrade_log(path)
-            measurements = dict.fromkeys(train_many.PRACTICE_COLUMNS, 0)
+            measurements = dict.fromkeys((*train_many.PRACTICE_COLUMNS, *train_many.BOSS_COLUMNS), 0)
             measurements.update(restarts_ended_act2_boss=4, restarts_won_act2_boss=1,
-                                decisions_act_1=39, decisions_act_2=78, decisions_act_3=13)
+                                decisions_act_1=39, decisions_act_2=78, decisions_act_3=13,
+                                first_final_kills=2, boss_deaths_3=3, boss_share_3=.5)
             append(path, dict(moves=250, learning_rate="0.0001", bytes_per_decision=3210,
                               data_seconds=.01, **measurements))
             with path.open() as file:
@@ -53,13 +54,33 @@ class LearnerTests(unittest.TestCase):
             self.assertEqual((first["bytes_per_decision"], first["data_seconds"]), ("", ""))
             self.assertEqual((second["bytes_per_decision"], second["data_seconds"]), ("3210", "0.0100"))
             self.assertEqual(first["decisions_act_1"], "")
+            self.assertEqual(first["boss_share_3"], "")
+            self.assertEqual(second["boss_deaths_3"], "3")
             self.assertEqual(second["restarts_won_act2_boss"], "1")
             self.assertEqual(len(second), 4 + len(measurements))
-            write_page(path.parent, "training", 1, 10, tune={"acts": 3})
+            measurements.update(first_final_kills=1, boss_deaths_3=1, boss_share_3=0., restarts_ended_act2_boss=0,
+                                restarts_won_act2_boss=0)
+            append(path, dict(moves=360, learning_rate="0.0001", bytes_per_decision=3210,
+                              data_seconds=.01, **measurements))
+            write_page(path.parent, "training", 1, 10, tune={"acts": 3, "ascension": 10})
             page = (path.parent / "progress.html").read_text()
             data = json.loads(page.split("const D = ")[1].split(";\n")[0])
             self.assertEqual(data["practice"]["acts"], [.3, .6, .1])
             self.assertEqual(data["practice"]["restarts"][2], dict(kind="act2_boss", tries=4, wins=1))
+            self.assertEqual(data["bosses"]["first_final_kills"], 3)
+            self.assertEqual(data["bosses"]["losses"][2], dict(name="First final", deaths=4, share=.375))
+            self.assertIsNone(data["bosses"]["losses"][3]["share"])
+
+    def test_boss_shares_weighted_by_death_count_across_collectors(self):
+        a, b = sample([0]), sample([0], 1)
+        a[2].update(boss_deaths_3=1, boss_share_sum_3=.75, first_final_kills=1)
+        b[2].update(boss_deaths_3=2, boss_share_sum_3=.5, first_final_kills=0)
+        stream = iter([a, b])
+        _, _, counts = train_many.take_batches(lambda: next(stream), 2, 0, [0, 0])
+        self.assertEqual((counts["boss_deaths_3"], counts["first_final_kills"]), (3, 1))
+        self.assertAlmostEqual(counts["boss_share_3"], 1.25 / 3)
+        self.assertIsNone(counts["boss_share_4"])
+        self.assertNotIn("boss_share_sum_3", counts)
 
     def test_pool_sizes_are_latest_per_collector_even_across_updates(self):
         waiting, pools = [0, 0], [{}, {}]
