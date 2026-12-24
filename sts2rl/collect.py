@@ -7,10 +7,18 @@ from typing import NamedTuple
 import torch
 
 from sts2rl.model import RunNet
-from sts2rl.run_stats import EliteFights
+from sts2rl.pool import PracticePool
+from sts2rl.run_stats import EliteFights, boss_fights
 from sts2rl.run_training import Batch, Groups, Moves, crop, play_batch, split_pieces
 from sts2rl.sim import Observation, RunSim
 from train_combat import WON
+
+
+DEFAULT_SIZE = dict(width=64, layers=2, heads=4)
+
+
+def network_size(args):
+    return {key: getattr(args, key, default) for key, default in DEFAULT_SIZE.items()}
 
 
 class State(NamedTuple):
@@ -34,11 +42,16 @@ def training_seeds(counter):
         yield f"train-{number}"
 
 
-def rollout(network, sim, state, device, version, acts=1):
+def training_supply(counter, slots, practice, pool):
+    seeds = training_seeds(counter)
+    return PracticePool(seeds, round(practice * slots)) if pool else seeds
+
+
+def rollout(network, sim, state, device, version, acts=1, pool=None):
     """Keep the version of the policy that sampled each move through cuts and forced moves."""
     start = perf_counter()
     moves, ended, after, obs, seconds = play_batch(network, sim, state.obs, device, state.bosses,
-                                                  state.waiting, state.elites)
+                                                  state.waiting, state.elites, pool)
     for r in ended:
         if r.error:
             print("simulator error:", r.error, flush=True)
@@ -48,15 +61,31 @@ def rollout(network, sim, state, device, version, acts=1):
         versions[:previous] = state.versions
     batch, waiting, ready, pending = split_pieces(moves, ended, after, return_rows=True)
     state = State(obs, state.bosses, state.elites, waiting, versions[pending])
-    errors = sum(r.outcome == 4 for r in ended)
-    beaten = state.elites.finish(ended)
-    counts = dict(moves=len(versions) - previous, ended=len(ended), wins=sum(r.outcome == WON for r in ended),
-                  errors=errors, stalled=sum(r.outcome == 3 for r in ended), waiting=len(pending),
-                  elites_beaten=round((beaten or 0) * (len(ended) - errors)),
+    full = [r for r in ended if r.start is None]
+    restarts = [r for r in ended if r.start is not None]
+    errors = sum(r.outcome == 4 for r in full)
+    state.elites.finish(restarts)
+    beaten = state.elites.finish(full)
+    counts = dict(moves=len(versions) - previous, ended=len(full), wins=sum(r.outcome == WON for r in full),
+                  errors=errors, stalled=sum(r.outcome == 3 for r in full), waiting=len(pending),
+                  elites_beaten=round((beaten or 0) * (len(full) - errors)),
                   play_seconds=perf_counter() - start - seconds, forward_seconds=seconds)
     if acts > 1:
         for act in range(1, acts + 1):
-            counts[f"ended_act_{act}"] = sum(r.act == act for r in ended)
+            counts[f"ended_act_{act}"] = sum(r.act == act for r in full)
+    counts["restart_errors"] = sum(r.outcome == 4 for r in restarts)
+    counts["restart_stalled"] = sum(r.outcome == 3 for r in restarts)
+    if pool is not None:
+        counts.update(pool.report())
+    # Count all newly played decisions, including forced moves and unfinished pieces.
+    run = moves.obs.run
+    if "act" in run:
+        boss = sim.run_vocab["room_type"]["boss"] if acts == 3 and sim.ascension == 10 else None
+        fighting_boss = boss_fights(run, moves.fight, boss)[previous:]
+        for act in range(1, acts + 1):
+            here = run["act"][previous:] == act
+            counts[f"decisions_act_{act}"] = int(here.sum())
+            counts[f"boss_decisions_act_{act}"] = int((here & fighting_boss).sum())
     return Finished(batch, versions[ready]), counts, state
 
 
@@ -94,9 +123,12 @@ def collect(args, folder, index, counter, published, queue):
     queue.cancel_join_thread()
     torch.manual_seed(args.seed + index)
     rng = folder / f"rng-{index}.pt"
-    with RunSim(training_seeds(counter), slots=args.slots, threads=args.threads, max_decisions=3000,
-                acts=args.acts, ascension=args.ascension) as sim:
-        network = RunNet(sim.card_vocab, sim.enemy_vocab, sim.run_vocab, len(sim.encounters)).to(args.device)
+    supply = training_supply(counter, args.slots, args.practice, args.pool)
+    pool = supply if args.pool else None
+    with RunSim(supply, slots=args.slots, threads=args.threads, max_decisions=3000,
+                acts=args.acts, ascension=args.ascension, saves=args.pool) as sim:
+        network = RunNet(sim.card_vocab, sim.enemy_vocab, sim.run_vocab, len(sim.encounters),
+                         **network_size(args)).to(args.device)
         if rng.exists():
             saved = torch.load(rng, weights_only=True)
             torch.set_rng_state(saved["rng"])
@@ -109,7 +141,7 @@ def collect(args, folder, index, counter, published, queue):
                 if published.value != version:
                     version, weights = torch.load(folder / "weights.pt", map_location="cpu", weights_only=True)
                     network.load_state_dict(weights)
-                finished, counts, state = rollout(network, sim, state, args.device, version, args.acts)
+                finished, counts, state = rollout(network, sim, state, args.device, version, args.acts, pool)
                 path = folder / f"batch-{index}-{number}.pt"
                 pack(finished, path)
                 del finished

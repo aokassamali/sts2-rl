@@ -1,5 +1,6 @@
 """Learner updates, checkpoints and a short stop and resume with Sts2Bench."""
 import csv
+import io
 import json
 import multiprocessing
 import os
@@ -18,6 +19,7 @@ import torch
 import train_many
 from sts2rl.agents.fight_net import CHECKPOINT
 from sts2rl.collect import Finished, collect, random_state, training_seeds
+from sts2rl.progress import write_page
 from sts2rl.run_training import Batch
 from sts2rl.sim import BENCH
 from tests.test_train_runs import Script, Table
@@ -41,11 +43,55 @@ class LearnerTests(unittest.TestCase):
             append(path, dict(moves=120, learning_rate="0.0001"))
             train_many.upgrade_log(path)
             train_many.upgrade_log(path)
-            append(path, dict(moves=250, learning_rate="0.0001", bytes_per_decision=3210, data_seconds=.01))
+            measurements = dict.fromkeys(train_many.PRACTICE_COLUMNS, 0)
+            measurements.update(restarts_ended_act2_boss=4, restarts_won_act2_boss=1,
+                                decisions_act_1=39, decisions_act_2=78, decisions_act_3=13)
+            append(path, dict(moves=250, learning_rate="0.0001", bytes_per_decision=3210,
+                              data_seconds=.01, **measurements))
             with path.open() as file:
                 first, second = csv.DictReader(file)
             self.assertEqual((first["bytes_per_decision"], first["data_seconds"]), ("", ""))
             self.assertEqual((second["bytes_per_decision"], second["data_seconds"]), ("3210", "0.0100"))
+            self.assertEqual(first["decisions_act_1"], "")
+            self.assertEqual(second["restarts_won_act2_boss"], "1")
+            self.assertEqual(len(second), 4 + len(measurements))
+            write_page(path.parent, "training", 1, 10, tune={"acts": 3})
+            page = (path.parent / "progress.html").read_text()
+            data = json.loads(page.split("const D = ")[1].split(";\n")[0])
+            self.assertEqual(data["practice"]["acts"], [.3, .6, .1])
+            self.assertEqual(data["practice"]["restarts"][2], dict(kind="act2_boss", tries=4, wins=1))
+
+    def test_pool_sizes_are_latest_per_collector_even_across_updates(self):
+        waiting, pools = [0, 0], [{}, {}]
+
+        def send(i, size):
+            item = sample([0], i)
+            item[2].update(pool_act1_boss=size, deaths_act1_boss=1)
+            return item
+
+        stream = iter([send(0, 7), send(1, 2), send(0, 10), send(1, 6)])
+        _, _, counts = train_many.take_batches(lambda: next(stream), 3, 0, waiting, pools)
+        self.assertEqual((counts["pool_act1_boss"], counts["deaths_act1_boss"]), (12, 3))
+        _, _, counts = train_many.take_batches(lambda: next(stream), 1, 0, waiting, pools)
+        self.assertEqual((counts["pool_act1_boss"], counts["deaths_act1_boss"]), (16, 1))
+
+    def test_size_and_pool_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command = ["train_many.py", directory, "--device", "cpu", "--threads", "1",
+                       "--collectors", "1", "--slots", "4"]
+            with patch("sys.argv", command):
+                args, _ = train_many.arguments()
+            self.assertEqual((args.pool, args.practice, args.width, args.layers, args.heads), (256, .5, 64, 2, 4))
+            source = Path(directory) / "old.pt"
+            torch.save(dict(network={}), source)
+            for flags, reason in [(["--practice", "nan"], "--practice"), (["--practice", "1.2"], "--practice"),
+                                  (["--pool", "-1"], "--pool"), (["--heads", "3"], "divisible"),
+                                  (["--layers", "0"], "--layers"),
+                                  (["--start", str(source), "--heads", "8"], "requires --heads 4")]:
+                with (self.subTest(flags=flags), patch("sys.argv", command + flags),
+                      patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit)):
+                    train_many.arguments()
+                self.assertIn(reason, err.getvalue())
 
     def test_scratch_falls_back_to_system_temp(self):
         with (patch("train_many.arguments", return_value=(SimpleNamespace(scratch=None), None)),
@@ -202,6 +248,67 @@ def record_seeds(args, folder, index, *rest):
 
 @unittest.skipUnless(BENCH.is_file(), "Requires Sts2Bench")
 class ManyTests(unittest.TestCase):
+    def test_resume_before_size_settings_and_outside_heads(self):
+        with (tempfile.TemporaryDirectory() as directory,
+              train_many.RunSim([], slots=1, acts=3, ascension=10) as sim,
+              patch("train_runs.copy_fight_weights")):
+            net, opt, vocabs = train_many.start(sim, None, "cpu", .0001)
+            net.value.value[0].weight.sum().backward()
+            opt.step()
+            original = {k: v for k, v in net.state_dict().items() if not k.startswith("outside_")}
+            optimizer = opt.state_dict()
+            old_count = sum(not name.startswith("outside_") for name, _ in net.named_parameters())
+            del optimizer["param_groups"][0]["params"][old_count:]
+            torch.save(dict(network=original, average={k: v + .1 for k, v in original.items()},
+                            optimizer=optimizer, vocabs=vocabs, acts=3, ascension=10, **random_state("cpu")),
+                       Path(directory) / "checkpoint.pt")
+            command = ["train_many.py", directory, "--device", "cpu", "--threads", "1",
+                       "--collectors", "1", "--slots", "4"]
+            with patch("sys.argv", command):
+                args, saved = train_many.arguments()
+            restored, opt, _ = train_many.start_network(sim, saved, args)
+            torch.testing.assert_close(restored.outside_scorer.state_dict(), net.scorer.state_dict())
+            torch.testing.assert_close(restored.outside_value.state_dict(), net.value.state_dict())
+            self.assertEqual(set(saved["average"]), set(restored.state_dict()))
+            self.assertEqual(len(opt.state), 1)
+            restored.outside_value.value[0].weight.sum().backward()
+            opt.step()
+            self.assertEqual(len(opt.state), 2)
+
+    def test_wide_network_starts_saves_and_resumes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            command = ["train_many.py", directory, "--device", "cpu", "--threads", "1", "--slots", "4",
+                       "--collectors", "1", "--width", "128", "--layers", "4", "--heads", "8"]
+            with patch("sys.argv", command):
+                args, saved = train_many.arguments()
+            self.assertIsNone(saved)
+            with train_many.RunSim([], slots=1, acts=3, ascension=10) as sim:
+                net, opt, vocabs = train_many.start_network(sim, saved, args)
+                layers = net.transformer.transformer.layers
+                self.assertEqual((len(layers), layers[0].self_attn.embed_dim, layers[0].self_attn.num_heads),
+                                 (4, 128, 8))
+                net.value.value[0].weight.sum().backward()
+                opt.step()
+                train_many.save(args, net, opt, vocabs, dict(seconds=1.), net.state_dict(), 1, folder)
+                with patch("sys.argv", command):
+                    args, saved = train_many.arguments()
+                self.assertEqual((saved["width"], saved["layers"], saved["heads"]), (128, 4, 8))
+                restored, optimizer, _ = train_many.start_network(sim, saved, args)
+                torch.testing.assert_close(restored.state_dict(), net.state_dict())
+                torch.testing.assert_close(optimizer.state_dict(), opt.state_dict())
+
+            for flag, value in (("width", 64), ("layers", 2), ("heads", 4)):
+                with (patch("sys.argv", command + ["--" + flag, str(value)]),
+                      patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit)):
+                    train_many.arguments()
+                self.assertIn(f"requires --{flag} {saved[flag]}", err.getvalue())
+            new = [*command[:1], str(folder / "new"), *command[2:], "--start", str(folder / "checkpoint.pt")]
+            with (patch("sys.argv", new + ["--layers", "2"]),
+                  patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit)):
+                train_many.arguments()
+            self.assertIn("requires --layers 4", err.getvalue())
+
     def test_killed_learner_releases_workers_and_simulators(self):
         def children(pid):
             path = Path(f"/proc/{pid}/task/{pid}/children")

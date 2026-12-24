@@ -3,12 +3,15 @@ import multiprocessing
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from sts2rl.collect import State, pack, rollout, training_seeds, unpack
+from sts2rl.pool import PracticePool
 from sts2rl.run_stats import EliteFights
 from sts2rl.run_training import play_batch, split_pieces
+from sts2rl.sim import SaveAttempt
 from tests.test_train_runs import Script
 
 
@@ -23,6 +26,40 @@ def games():
 
 
 class CollectorTests(unittest.TestCase):
+    def test_restart_and_full_results_in_one_slot_across_rounds(self):
+        sim = Script("FFFRFF", [17, 19, 19, 19, 33, 17], [0.] * 6, {0: 2, 4: 2, 5: 1},
+                     beaten=[0, 1, 1, 1, 1, 1])
+        sim.obs.run.update(act=torch.tensor([1, 2, 2, 2, 2, 1, 1]),
+                           room_types=torch.tensor([[0], [1], [1], [1], [0], [0], [1]]))
+        sim.obs.enemies["enemy_ids"][1, 0] = 2
+        pool = PracticePool(iter(["1"]), 1)
+        pool.step([SaveAttempt(0, "act2_start", 17, 0)], [])
+        game = pool(0)
+        step = sim.step
+
+        def play(move):
+            obs, (r,) = step(move)
+            sim.attempts = [SaveAttempt(1, "act2_boss", 0, 0)] if sim.i == 4 else []
+            if r.seed == game.seed:
+                r = r._replace(start=game.position, bosses_at_start=1, act=2)
+            return obs, [r]
+
+        state = State(sim.current(), [0], EliteFights(sim, .25, acts=2))
+        with patch.object(sim, "step", play), patch("sts2rl.run_training.STEPS", 3):
+            _, first, state = rollout(network, sim, state, "cpu", 1, 2, pool)
+            self.assertEqual(state.elites.beaten[game.seed], 1)
+            _, second, state = rollout(network, sim, state, "cpu", 2, 2, pool)
+        for counts in (first, second):
+            self.assertEqual((counts["moves"], counts["restart_decisions"]), (3, 2))
+            self.assertEqual((counts["decisions_act_1"], counts["decisions_act_2"]), (1, 2))
+            self.assertEqual((counts["ended"], counts["ended_act_1"], counts["ended_act_2"]), (1, 1, 0))
+            self.assertEqual(counts["elites_beaten"], 0)
+        self.assertEqual((first["boss_decisions_act_2"], second["boss_decisions_act_2"]), (0, 1))
+        self.assertEqual((first["wins"], second["wins"]), (0, 1))
+        self.assertEqual((second["restarts_ended_act2_start"], second["restarts_won_act2_start"]), (1, 1))
+        self.assertEqual(second["saves_refused"], 1)
+        self.assertFalse(state.elites.beaten or state.elites.fought or state.elites.active)
+
     def test_rollout_matches_reference_across_rounds(self):
         sim = games()
         torch.manual_seed(31)

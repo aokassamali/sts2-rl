@@ -14,13 +14,21 @@ from time import perf_counter
 
 import torch
 
-from sts2rl.collect import atomic_save, collect, random_state, unpack
+from sts2rl.collect import DEFAULT_SIZE, atomic_save, collect, network_size, random_state, unpack
 from sts2rl.model import RunNet
+from sts2rl.practice import KINDS
 from sts2rl.progress import write_page
 from sts2rl.run_training import Batch, Groups, decision_bytes, learn, move_positions
 from sts2rl.sim import RunSim
 from train_combat import append, tree
-from train_runs import evaluate, start
+from train_runs import copy_run_weights, evaluate, start
+
+
+PRACTICE_COLUMNS = (
+    "restart_decisions", "restart_errors", "restart_stalled", "saves_refused",
+    *(f"{prefix}_{kind}" for prefix in ("restarts_ended", "restarts_won", "pool", "deaths") for kind in KINDS),
+    *(f"{prefix}_act_{act}" for prefix in ("decisions", "boss_decisions") for act in (1, 2, 3)),
+)
 
 
 def merge(blocks):
@@ -81,9 +89,11 @@ class Update:
         return result
 
 
-def take_batches(get, target, version, waiting):
+def take_batches(get, target, version, waiting, pools=None):
     """Take whole rounds until at least target decisions remain after the age cut."""
     parts, ages = [], []
+    if pools is None:
+        pools = [{} for _ in waiting]
     counts = dict(batches=0, eligible=0, dropped=0, data_seconds=0.)
     while counts["eligible"] < target:
         item = get()
@@ -93,7 +103,10 @@ def take_batches(get, target, version, waiting):
         index, finished, stats = item
         waiting[index] = stats["waiting"]
         for key, value in stats.items():
-            if key != "waiting":
+            if key.startswith("pool_"):
+                # A snapshot, like waiting. Collectors can send several rounds or none.
+                pools[index][key] = value
+            elif key != "waiting":
                 counts[key] = counts.get(key, 0) + value
         counts["batches"] += 1
         age = version - finished.versions
@@ -106,6 +119,9 @@ def take_batches(get, target, version, waiting):
         counts["data_seconds"] += perf_counter() - start
     start = perf_counter()
     counts["waiting"] = sum(waiting)
+    for pool in pools:
+        for key, size in pool.items():
+            counts[key] = counts.get(key, 0) + size
     good = counts["ended"] - counts["errors"]
     beaten = counts.pop("elites_beaten")
     counts["elites_beaten_per_run"] = beaten / good if good else None
@@ -134,13 +150,15 @@ def train(network, optimizer, data, ages, warmup, args):
 
 
 def upgrade_log(path):
-    """Leave the two measurements blank for updates made before compact storage."""
+    """Append missing columns once. Leave measurements from before they existed blank."""
     if path.exists():
         lines = path.read_text().splitlines()
-        if lines and "bytes_per_decision" not in lines[0].split(","):
+        columns = ("bytes_per_decision", "data_seconds", *PRACTICE_COLUMNS)
+        missing = [key for key in columns if lines and key not in lines[0].split(",")]
+        if missing:
             temp = path.with_suffix(".tmp")
-            temp.write_text(lines[0] + ",bytes_per_decision,data_seconds\n" +
-                            "".join(line + ",,\n" for line in lines[1:]))
+            temp.write_text(lines[0] + "," + ",".join(missing) + "\n" +
+                            "".join(line + "," * len(missing) + "\n" for line in lines[1:]))
             temp.replace(path)
 
 
@@ -149,6 +167,7 @@ def log_update(args, done, counts, stats, warmup, version, seconds, duration, ne
     wait_seconds = counts.pop("wait_seconds")
     data_seconds = stats.pop("data_seconds")
     size = stats.pop("bytes_per_decision")
+    practice = {key: counts.pop(key, 0) for key in PRACTICE_COLUMNS}
     done["moves"] += moves
     done["batches"] += counts.pop("batches")
     done["runs"] += counts["ended"]
@@ -158,7 +177,7 @@ def log_update(args, done, counts, stats, warmup, version, seconds, duration, ne
                warmup=int(warmup), **stats, **counts, moves_per_second=moves / duration,
                ascension=args.ascension, collectors=args.collectors, version=version,
                wait_seconds=wait_seconds, learning_rate=str(args.learning_rate),
-               bytes_per_decision=size, data_seconds=data_seconds)
+               bytes_per_decision=size, data_seconds=data_seconds, **practice)
     append(args.folder / "log.csv", row)
     return row
 
@@ -167,6 +186,7 @@ def save(args, network, optimizer, vocabs, done, average, version, folder):
     rng = {int(p.stem.split("-")[1]): torch.load(p, weights_only=True) for p in folder.glob("rng-*.pt")}
     checkpoint = dict(network=network.state_dict(), optimizer=optimizer.state_dict(), vocabs=vocabs,
                       done=done, elite_bonus=args.elite_bonus, acts=args.acts, ascension=args.ascension,
+                      **network_size(args),
                       **random_state(args.device), average=average, version=version, collector_rng=rng)
     path = args.folder / "checkpoint.pt"
     atomic_save(checkpoint, path)
@@ -181,7 +201,8 @@ def save(args, network, optimizer, vocabs, done, average, version, folder):
 
 def tester(args, folder, vocabs, pipe):
     seeds = [f"tune-{i}" for i in range(args.eval_runs)]
-    net = RunNet(vocabs["cards"], vocabs["enemies"], vocabs["run"], len(vocabs["encounters"])).to(args.device)
+    net = RunNet(vocabs["cards"], vocabs["enemies"], vocabs["run"], len(vocabs["encounters"]),
+                 **network_size(args)).to(args.device)
     while True:
         try:
             player, seconds, moves = pipe.recv()
@@ -310,6 +331,21 @@ class Workers:
         self.queue.close()
 
 
+def upgrade_heads(saved):
+    """RunNet added the outside heads at the end of its single Adam parameter group."""
+    weights = saved.get("network", {})
+    if not weights or any(k.startswith("outside_scorer.") for k in weights):
+        return
+    heads = [k for k in weights if k.startswith(("scorer.", "value."))]
+    # Adam will initialize the new moments on their first update.
+    params = saved["optimizer"]["param_groups"][0]["params"]
+    params.extend(range(len(params), len(params) + len(heads)))
+    for name in ("network", "average"):
+        if name in saved:
+            state = saved[name]
+            state.update({"outside_" + k: state[k] for k in heads})
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -318,6 +354,12 @@ def arguments():
     parser.add_argument("--ascension", type=int, choices=range(11), default=10)
     parser.add_argument("--collectors", type=int, default=4)
     parser.add_argument("--slots", type=int, default=256)
+    parser.add_argument("--pool", type=int, default=256, metavar="N",
+                        help="positions to keep per kind per collector, 0 disables saves and restarts")
+    parser.add_argument("--practice", type=float, default=.5, metavar="F",
+                        help="fraction of slots reserved for restarts when positions are available")
+    for key, default in DEFAULT_SIZE.items():
+        parser.add_argument(f"--{key}", type=int, default=default)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--update", type=int, default=65536)
     parser.add_argument("--minibatch", type=int, default=4096)
@@ -334,20 +376,56 @@ def arguments():
     if args.device is None:
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
     for name in ("collectors", "slots", "threads", "update", "minibatch", "learning_rate",
-                 "hours", "eval_minutes", "eval_runs"):
+                 "hours", "eval_minutes", "eval_runs", *DEFAULT_SIZE):
         value = getattr(args, name)
         if not math.isfinite(value) or value <= 0:
             parser.error(f"--{name.replace('_', '-')} must be positive and finite")
+    if args.width % args.heads:
+        parser.error("--width must be divisible by --heads")
+    if args.pool < 0 or not 0 <= args.practice <= 1:
+        parser.error("--pool must be nonnegative and --practice must be between 0 and 1")
     if args.warmup_updates < 0 or not math.isfinite(args.elite_bonus):
         parser.error("Expected nonnegative warm-up and finite elite bonus")
     args.folder.mkdir(parents=True, exist_ok=True)
     path = args.folder / "checkpoint.pt"
     saved = torch.load(path, map_location="cpu", weights_only=True) if path.exists() else None
+    checkpoint = saved
+    if not saved and args.start is not None:
+        # Check the dimensions before starting a simulator. The transfer loads the weights.
+        checkpoint = torch.load(args.start, map_location="meta", weights_only=True)
+    if checkpoint is not None:
+        for name, default in DEFAULT_SIZE.items():
+            expected = checkpoint.get(name, default)
+            if expected != getattr(args, name):
+                parser.error(f"Checkpoint requires --{name} {expected}, got {getattr(args, name)}")
     if saved:
         for name, default in (("acts", 1), ("ascension", 0), ("elite_bonus", 0.)):
             if saved.get(name, default) != getattr(args, name):
                 parser.error(f"Checkpoint requires --{name.replace('_', '-')} {saved.get(name, default)}")
+        upgrade_heads(saved)
     return args, saved
+
+
+def start_network(sim, saved, args):
+    size = network_size(args)
+    if size == DEFAULT_SIZE:
+        return start(sim, saved, args.device, args.learning_rate, args.start)
+    vocabs = dict(cards=sim.card_vocab, enemies=sim.enemy_vocab, run=sim.run_vocab, encounters=sim.encounters)
+    network = RunNet(sim.card_vocab, sim.enemy_vocab, sim.run_vocab, len(sim.encounters), **size)
+    if saved:
+        if vocabs != saved["vocabs"]:
+            raise RuntimeError("Checkpoint and RunSim vocabularies differ")
+        network.load_state_dict(saved["network"])
+        torch.set_rng_state(saved["rng"])
+        if args.device == "cuda" and saved["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(saved["cuda_rng"])
+    elif args.start is not None:
+        copy_run_weights(network, vocabs, args.start, sim.ascension)
+    network.to(args.device)
+    optimizer = torch.optim.Adam(network.parameters(), lr=args.learning_rate)
+    if saved:
+        optimizer.load_state_dict(saved["optimizer"])
+    return network, optimizer, vocabs
 
 
 def run(args, saved, folder, stopping):
@@ -357,7 +435,7 @@ def run(args, saved, folder, stopping):
                                            seed=args.seed, last_test=0.)
     settings = dict(acts=args.acts, ascension=args.ascension)
     with RunSim([], slots=1, **settings) as sim:
-        network, optimizer, vocabs = start(sim, saved, args.device, args.learning_rate, args.start)
+        network, optimizer, vocabs = start_network(sim, saved, args)
     for group in optimizer.param_groups:
         group["lr"] = args.learning_rate
     weights = saved["average"] if saved and "average" in saved else network.state_dict()
@@ -367,7 +445,10 @@ def run(args, saved, folder, stopping):
         upgrade_log(args.folder / "log.csv")
         for index, rng in saved.get("collector_rng", {}).items():
             atomic_save(rng, folder / f"rng-{index}.pt")
-    print(f"{args.device}, ascension={args.ascension}, {done['moves']} moves, next seed train-{done['seed']}, "
+    fresh = not saved and args.start is None and network_size(args) != DEFAULT_SIZE
+    init = ", random weights (single-fight checkpoint only fits the default size)" if fresh else ""
+    print(f"{args.device}, width={args.width}, layers={args.layers}, heads={args.heads}{init}, "
+          f"ascension={args.ascension}, {done['moves']} moves, next seed train-{done['seed']}, "
           f"version={version}, scratch={folder}", flush=True)
     tune = dict(first="tune-0", last=f"tune-{args.eval_runs - 1}", rules=None, **settings)
     limit = args.hours * 3600
@@ -375,6 +456,7 @@ def run(args, saved, folder, stopping):
     next_test = done["last_test"] + interval
     next_save = done["seconds"] + 60
     waiting = [0] * args.collectors
+    pools = [{} for _ in waiting]
     workers = Workers(args, folder, done)
     started = perf_counter() - done["seconds"]
 
@@ -430,7 +512,7 @@ def run(args, saved, folder, stopping):
             workers.test(network, average, "untrained")
         while not stopping and done["seconds"] < limit:
             begin = perf_counter()
-            result = take_batches(get, args.update, version, waiting)
+            result = take_batches(get, args.update, version, waiting, pools)
             if result is None or stopping:
                 break
             data, ages, counts = result

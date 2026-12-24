@@ -41,7 +41,7 @@ class RunSimTests(unittest.TestCase):
             obs = sim.reset().to("cpu")
             v = sim.run_vocab
             ntypes = len(v["room_type"]) - 1
-            shapes = dict(choice=(), act=(), boss=(), relic_ids=(24,), relic_counters=(24,),
+            shapes = dict(choice=(), act=(), boss=(), boss2=(), relic_ids=(24,), relic_counters=(24,),
                           potion_ids=(8,), potion_slots=(), room_types=(7,),
                           room_ahead=(7, ntypes, 2), event=(), option_kinds=(16,),
                           option_keys=(16,), option_relics=(16,), option_potions=(16,),

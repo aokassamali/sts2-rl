@@ -76,6 +76,22 @@ class Script:
 
 
 class BossTests(unittest.TestCase):
+    def test_restart_pays_only_new_floors_and_the_next_boss(self):
+        # Full game, restart at the Act 2 rest site, then another full game in this slot.
+        sim = Script("FRMFFRF", [6, 32, 32, 33, 33, 33, 17], [0.] * 7, {0: 2, 5: 2, 6: 1},
+                     beaten=[0, 1, 1, 1, 2, 2, 1])
+        step = sim.step
+
+        def restarted(move):
+            obs, (r,) = step(move)
+            if r.number == 1:
+                r = r._replace(start=42, bosses_at_start=1)
+            return obs, [r]
+
+        with patch.object(sim, "step", restarted):
+            moves, _, _ = sim.play(7)
+        torch.testing.assert_close(moves.reward, torch.tensor([0., 0., .02, 0., 1., 0., .2]))
+
     def test_last_move_of_update_then_reward_heal_and_death_in_act_two(self):
         sim = Script("F" * 64 + "RRMF", [17] * 65 + [18, 18, 19], [0.] * 68, {67: 2},
                      beaten=[0] * 63 + [1] * 5)

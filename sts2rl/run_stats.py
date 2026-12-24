@@ -52,6 +52,16 @@ class EliteFights:
         return sum(wins) / len(wins) if wins else None
 
 
+def boss_fights(run, fighting, boss=None):
+    """A boss has no rooms ahead, except for the second final boss at A10."""
+    at_boss = fighting & ~run["room_types"].any(1)
+    if boss is not None:
+        next_is_boss = run["room_types"][:, 0] == boss
+        bosses_after = run["room_ahead"][:, 0, boss - 1, 1]
+        at_boss |= fighting & (run["act"] == 3) & next_is_boss & (bosses_after == 0)
+    return at_boss
+
+
 class EvaluationStats:
     def __init__(self, sim, acts=1):
         self.elites = EliteFights(sim, acts=acts)
@@ -66,12 +76,7 @@ class EvaluationStats:
     def record(self, obs, seeds, moves, fighting):
         seeds = [(s, a) if s is not None else None for s, a in zip(seeds, obs.run["act"].tolist())]
         self.elites.observe(obs, seeds, fighting)
-        # At A10 the first Act 3 boss leads directly to the last boss.
-        at_boss = fighting & ~obs.run["room_types"].any(1)
-        if self.boss is not None:
-            next_is_boss = obs.run["room_types"][:, 0] == self.boss
-            bosses_after = obs.run["room_ahead"][:, 0, self.boss - 1, 1]
-            at_boss |= fighting & (obs.run["act"] == 3) & next_is_boss & (bosses_after == 0)
+        at_boss = boss_fights(obs.run, fighting, self.boss)
         self.at_boss.update(seeds[i] for i in at_boss.nonzero().flatten().tolist())
         room, option = menu_offsets(obs)
         for i, kind in enumerate(obs.run["choice"].tolist()):

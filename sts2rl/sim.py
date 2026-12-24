@@ -14,6 +14,7 @@ import torch
 
 from sts2rl.encoding.player import player_features
 from sts2rl.encoding.vocab import build_card_vocabs, build_vocab
+from sts2rl.practice import KINDS
 
 
 BENCH = Path(__file__).resolve().parents[1] / "sim/Sts2Bench/bin/Release/net9.0/Sts2Bench.dll"
@@ -68,6 +69,7 @@ def _observation(data):
     if "choice" in data.dtype.names:
         run = {k: tensor(k) for k in RUN}
         run["act"] = tensor("act") if "act" in data.dtype.names else torch.ones_like(run["choice"])
+        run["boss2"] = tensor("boss2")
     return Observation(tuple(map(tensor, CARDS)), {k: tensor(k) for k in ENEMIES}, player,
                        tuple(map(tensor, MOVES)), tensor("choosing"), tensor("source"),
                        tensor("zone"), tensor("picked"), tensor("picks"),
@@ -92,6 +94,32 @@ class Result(NamedTuple):
         return self.outcome != 0
 
 
+class Position(NamedTuple):
+    id: int
+    kind: str
+    slot: int
+    number: int
+    act: int
+    floor: int
+    bosses_beaten: int
+
+
+class SaveAttempt(NamedTuple):
+    number: int
+    kind: str
+    id: int       # Zero if the simulator refused the save.
+    evicted: int  # Zero if nothing was evicted.
+
+
+@dataclass(frozen=True)
+class Restart:
+    """Play a copy of a saved position with new luck, or the original luck for replay."""
+
+    position: int | Position
+    seed: int | str
+    exact: bool = False
+
+
 class RunResult(NamedTuple):
     """Floors count from 1 at Neow. bosses_beaten counts acts cleared, starting on the winning move."""
 
@@ -105,6 +133,8 @@ class RunResult(NamedTuple):
     error: str | None
     act: int = 1
     bosses_beaten: int = 0
+    start: int | None = None
+    bosses_at_start: int = 0
 
     @property
     def ended(self):
@@ -113,11 +143,13 @@ class RunResult(NamedTuple):
 
 class _Sim:
     def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False,
-                 max_decisions=None, acts=1, coverage=None, ascension=0):
+                 max_decisions=None, acts=1, coverage=None, ascension=0, saves=0):
         self.slots = slots
         self._rows = np.arange(slots)
-        self._items = enumerate(items)
+        self._items = items if callable(items) else enumerate(items)
+        self._numbers = count()
         self._runs = runs
+        self._saves = saves
         self._next = [None] * slots
         self._empty = list(range(slots))
         allowed = sorted(os.sched_getaffinity(0))
@@ -129,6 +161,8 @@ class _Sim:
             args.extend(["--max-cards", str(max_cards)])
         if runs:
             args.extend(["--runs", "--ascension", str(ascension)])
+            if saves:
+                args.extend(["--saves", str(saves)])
             if acts != 1:
                 args.extend(["--acts", str(acts)])
             if coverage is not None:
@@ -162,11 +196,12 @@ class _Sim:
             self.ironclad = [(card, rarity[card]) for card in header["ironclad"]]
             self._frame = np.dtype([(a["name"], a["dtype"], tuple(a["shape"]))
                                     for a in header["arrays"]])
-            self._request = np.zeros(slots, dtype=[("move", "<i4"), ("encounter", "<i4"),
-                                                   ("hp", "<i4"), ("length", "<i4"),
-                                                   ("seed", f"S{header['seed_bytes']}"),
-                                                   ("deck_size", "<i4"),
-                                                   ("deck", "<i4", header["max_deck"])])
+            fields = [("move", "<i4"), ("encounter", "<i4"), ("hp", "<i4"), ("length", "<i4"),
+                      ("seed", f"S{header['seed_bytes']}"), ("deck_size", "<i4"),
+                      ("deck", "<i4", header["max_deck"])]
+            if saves:
+                fields.append(("position", "<i8"))
+            self._request = np.zeros(slots, dtype=fields)
         except BaseException:
             self.close()
             raise
@@ -183,12 +218,19 @@ class _Sim:
                 raise ValueError(f"Server and Python disagree on {key} numbering")
 
     def _reserve(self, row):
-        item = next(self._items, None)
+        item = (next(self._numbers), self._items(row)) if callable(self._items) else next(self._items, None)
         if item is None:
             self._request["encounter"][row] = -1
             return None
         number, game = item
-        if self._runs:
+        start, bosses = None, 0
+        if self._runs and isinstance(game, Restart):
+            start = game.position.id if isinstance(game.position, Position) else game.position
+            if start not in self.positions:
+                raise ValueError(f"Position {start} is no longer in this simulator's save pool")
+            bosses = self.positions[start].bosses_beaten
+            seed, hp, index, deck = game.seed, 0, 2 if game.exact else 1, None
+        elif self._runs:
             seed, hp = game if isinstance(game, tuple) else (game, 0)
             if hp < 0:
                 raise ValueError("HP must be nonnegative")
@@ -200,7 +242,8 @@ class _Sim:
         raw = seed.encode()
         if len(raw) > self._request.dtype["seed"].itemsize:
             raise ValueError("Seed is too long for Sts2Bench")
-        self._request[row] = (0, index, hp, len(raw), raw, -1, 0)
+        request = (0, index, hp, len(raw), raw, -1, 0)
+        self._request[row] = (*request, start or 0) if self._saves else request
         if deck is not None:
             ids = self._request["deck"][row]
             if len(deck) > len(ids):
@@ -211,12 +254,13 @@ class _Sim:
                 if index < 2:
                     raise ValueError(f"Unknown card {card}")
                 ids[i] = index
-        return (number, seed) if self._runs else (number, encounter, seed)
+        return (number, seed, start, bosses) if self._runs else (number, encounter, seed)
 
     def _exchange(self, moves=None):
-        for i in self._empty:
+        while self._empty:
+            i = self._empty[0]
             self._next[i] = self._reserve(i)
-        self._empty.clear()
+            self._empty.pop(0)
         if moves is not None:
             self._request["move"] = moves
         buffer = bytearray(self._frame.itemsize)
@@ -230,12 +274,16 @@ class _Sim:
             self._died()
         data = np.frombuffer(buffer, self._frame)[0]
         self._mask = data["move_mask"]
+        if self._saves:
+            self._request["position"].fill(0)
         return data
 
     def reset(self):
         data = self._exchange()
         self._current = self._next.copy()
         self._empty = list(range(self.slots))
+        if self._saves:
+            self._read_saves(data)
         return _observation(data)
 
     def step(self, moves):
@@ -259,16 +307,19 @@ class _Sim:
             if values[0] == 4:
                 message = data["error"][i].tobytes().rstrip(b"\0").decode(errors="replace")
                 where = "" if self._runs else f" encounter={game[1]}"
-                error = f"slot={i}{where} seed={game[-1]} {message}"
+                seed = game[1] if self._runs else game[2]
+                error = f"slot={i}{where} seed={seed} {message}"
             if self._runs:
                 act, bosses = values[5:] or (1, int(values[0] == 1))
-                result = RunResult(*game, *values[:5], error, act, bosses)
+                result = RunResult(*game[:2], *values[:5], error, act, bosses, *game[2:])
             else:
                 result = Result(*game, *values, error)
             results.append(result)
             if result.ended:
                 self._current[i] = self._next[i]
                 self._empty.append(i)
+        if self._saves:
+            self._read_saves(data)
         return _observation(data), results
 
     def _died(self):
@@ -313,17 +364,47 @@ class FightSim(_Sim):
 
 
 class RunSim(_Sim):
-    """Play seeds or (seed, HP) pairs through the requested act. Zero HP uses the normal start."""
+    """Play seeds, (seed, HP) pairs or Restarts. Each slot reserves its next game one step in.
+
+    seeds can be an iterable or a function of the slot returning its next game.
+    saves keeps that many positions per kind. saved lists new positions for this frame,
+    and attempts also reports refusals and evictions.
+    """
 
     def __init__(self, seeds, slots=64, threads=1, max_cards=None, max_decisions=None, acts=1,
-                 coverage=None, ascension=0):
+                 coverage=None, ascension=0, saves=0):
         if acts not in (1, 2, 3):
             raise ValueError("acts must be 1, 2 or 3")
         if type(ascension) is not int or not 0 <= ascension <= 10:
             raise ValueError("ascension must be between 0 and 10")
+        if type(saves) is not int or saves < 0:
+            raise ValueError("saves must be a nonnegative integer")
         self.ascension = ascension
+        self.saved = []
+        self.attempts = []
+        self.positions = {}
+        self.save_skips = dict.fromkeys(KINDS, 0)
         super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions,
-                         acts=acts, coverage=coverage, ascension=ascension)
+                         acts=acts, coverage=coverage, ascension=ascension, saves=saves)
+
+    def _read_saves(self, data):
+        self.saved = []
+        self.attempts = []
+        changes = data["saved"]
+        for row in np.flatnonzero(changes[:, 0]):
+            index, key, evicted, bosses = changes[row].tolist()
+            kind = KINDS[index - 1]
+            number = self._current[row][0]
+            self.attempts.append(SaveAttempt(number, kind, key, evicted))
+            if not key:
+                self.save_skips[kind] += 1
+                continue
+            act, floor = data["player"][row, 8:10].tolist()
+            position = Position(key, kind, int(row), number, act, floor, bosses)
+            self.saved.append(position)
+            self.positions[key] = position
+            if evicted:
+                del self.positions[evicted]
 
     @property
     def current_seeds(self):

@@ -27,10 +27,11 @@ class FullRunTests(unittest.TestCase):
             with self.subTest(acts=acts), RunSim([(0, 99999)], slots=1, acts=acts, ascension=0) as sim:
                 rng = random.Random(0)
                 frame = sim._exchange()
-                trace = hashlib.sha256(frame.tobytes())
+                old_size = frame.dtype.fields["boss2"][1]
+                trace = hashlib.sha256(frame.tobytes()[:old_size])
                 while not frame["result"][0, 0]:
                     frame = sim._exchange([rng.choice(np.flatnonzero(frame["move_mask"][0]))])
-                    trace.update(frame.tobytes())
+                    trace.update(frame.tobytes()[:old_size])
                 self.assertEqual(trace.hexdigest(), digest)
 
     def test_ascension_ten_start(self):
@@ -55,8 +56,10 @@ class FullRunTests(unittest.TestCase):
                 if r.ended:
                     break
                 if r.act != 3:
+                    self.assertEqual(obs.run["boss2"].item(), 0)
                     continue
                 self.assertEqual(r.bosses_beaten, 2)
+                self.assertEqual(obs.run["boss2"].item(), sim.encounters.index("QUEEN_BOSS") + 1)
                 # Check every choice, including the card pick that opens the second fight.
                 expected = "AEONGLASS_BOSS" if r.floor <= 48 else "QUEEN_BOSS"
                 self.assertEqual(sim.encounters[obs.run["boss"].item() - 1], expected)

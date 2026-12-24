@@ -187,7 +187,7 @@ def forward(network, obs, device):
 
 
 @torch.no_grad()
-def play_batch(network, sim, obs, device, bosses, waiting=None, elites=None):
+def play_batch(network, sim, obs, device, bosses, waiting=None, elites=None, pool=None):
     """Keep observations on the CPU, including unfinished pieces from previous updates."""
     kinds = sim.run_vocab["choice"]
     steps = [waiting] if waiting is not None else []
@@ -205,11 +205,13 @@ def play_batch(network, sim, obs, device, bosses, waiting=None, elites=None):
         seconds += perf_counter() - start
 
         following, results = sim.step(picked)
+        if pool is not None:
+            pool.step(sim.attempts, results)
         floors = (obs.player[0][:, 11] * 50).round().long().tolist()
         # following may already show Neow for a different seed.
         rewards = []
         for i, (r, floor) in enumerate(zip(results, floors)):
-            boss = r.bosses_beaten if r.bosses_beaten > bosses[i] else 0
+            boss = r.bosses_beaten if r.bosses_beaten > max(bosses[i], r.bosses_at_start) else 0
             rewards.append(run_reward(r.floor - floor, boss))
             bosses[i] = 0 if r.ended else r.bosses_beaten
         next_fight = in_fight(following, kinds)

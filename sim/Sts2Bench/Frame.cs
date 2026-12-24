@@ -91,7 +91,7 @@ readonly record struct FrameSizes(int Cards, bool Full)
         : Cards * Enemies);
 }
 
-sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascension)
+sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascension, int saves = 0)
 {
     private const int Intents = 4;
 
@@ -120,6 +120,7 @@ sealed class Frame(Layout layout, int n, FrameSizes size, bool runs, int ascensi
     private readonly byte[,] error = layout.Add("error", new byte[n, 1024]);
 
     public readonly RunArrays? Run = runs ? new RunArrays(layout, n, size) : null;
+    public readonly RunSaves? Saves = saves > 0 ? new RunSaves(layout, n, saves) : null;
 
     public void Card(int row, int col, CardModel card, Catalog.Preview preview, CardZone location,
         bool playable, bool selected)

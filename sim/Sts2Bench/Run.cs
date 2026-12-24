@@ -29,27 +29,42 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private readonly int acts;
     private readonly IReadOnlyDictionary<string, int> encounters;
     private readonly RunCoverage? coverage;
-    private (int Act, int Id) boss;
+    private readonly bool saving;
+    private SaveKind lastSave;
+    private (int Act, int Id, int Second) boss;
+    private bool atSecondBoss;
     private int bossesBeaten;
     private int Act => run.CurrentActIndex + 1;
     private int decisions;
     private (EventModel Event, int Key)? lastOption;
 
     public Run(string seed, int hp, int acts, int ascension, IReadOnlyDictionary<string, int> encounters,
-        RunCoverage? coverage)
+        RunCoverage? coverage, bool saving, Position? start, bool exact)
     {
         this.acts = acts;
         this.encounters = encounters;
         this.coverage = coverage;
-        run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: ascension);
-        player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
-        run.AddPlayer(player);
-        if (hp > 0)
+        this.saving = saving;
+        if (start != null)
         {
-            player.Creature.SetMaxHpInternal(hp);
-            player.Creature.SetCurrentHpInternal(hp);
+            run = start.Restart(seed, exact);
+            player = run.Players[0];
+            bossesBeaten = start.Bosses;
+            lastSave = start.Kind;
+            atSecondBoss = start.Kind == SaveKind.FinalBoss2;
         }
-        driver = Play();
+        else
+        {
+            run = new RunState(seed, ActDefinition.GetRandomList(seed), ascensionLevel: ascension);
+            player = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), run);
+            run.AddPlayer(player);
+            if (hp > 0)
+            {
+                player.Creature.SetMaxHpInternal(hp);
+                player.Creature.SetCurrentHpInternal(hp);
+            }
+        }
+        driver = Play(start != null);
         pending.Wait(driver);
     }
 
@@ -68,7 +83,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             if (run.Map.SecondBossMapPoint is { } second && run.CurrentMapPoint != second)
             {
                 // RunDriver resolves victory effects and travel. Its next choice is still in this act.
-                boss = (Act, encounters[run.CurrentActSecondBossEncounter!.IdEntry]);
+                atSecondBoss = true;
                 return;
             }
             // Credit the killing move even if the next screen is still a boss reward.
@@ -77,14 +92,14 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         }
     }
 
-    private async Task<int> Play()
+    private async Task<int> Play(bool restart)
     {
         try
         {
             var runner = new RunDriver(run, this);
             if (coverage != null)
                 runner.OnRoomResolved += (point, type) => coverage.Visit(Act, point.PointType.ToString(), type.ToString());
-            var result = await runner.RunAsync(int.MaxValue);
+            var result = restart ? await runner.ContinueAsync() : await runner.RunAsync(int.MaxValue);
             if (run.IsGameOver) return 2;
             throw new InvalidOperationException($"Run ended before the boss died: {result.Outcome}");
         }
@@ -128,12 +143,35 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             return;
         }
         var arrays = frame.Run!;
-        if (boss.Act != Act) boss = (Act, encounters[run.CurrentActBossEncounter!.IdEntry]);
-        arrays.Write(row, choice.Kind, player, Act, boss.Id, (run.CurrentRoom as EventRoom)?.Event);
+        if (boss.Act != Act)
+            boss = (Act, encounters[run.CurrentActBossEncounter!.IdEntry],
+                run.CurrentActSecondBossEncounter is { } second ? encounters[second.IdEntry] : 0);
+        arrays.Write(row, choice.Kind, player, Act, atSecondBoss ? boss.Second : boss.Id, boss.Second,
+            (run.CurrentRoom as EventRoom)?.Event);
         int col = 0;
         foreach (var point in MapTravel.GetTravelablePointsFrom(run, run.CurrentMapPoint!))
             arrays.Room(row, col++, point, rooms.After(point));
         choice.Write(frame, row);
+        if (frame.Saves != null && run.CurrentRoom is not CombatRoom)
+            SaveChoice(frame.Saves, row);
+    }
+
+    private SaveKind BeforeBoss => atSecondBoss ? SaveKind.FinalBoss2 : Act switch
+    {
+        1 => SaveKind.Act1Boss, 2 => SaveKind.Act2Boss, _ => SaveKind.FinalBoss1
+    };
+
+    private void SaveChoice(RunSaves saves, int row)
+    {
+        SaveKind kind;
+        if (Act == 2 && lastSave < SaveKind.Act2Start) kind = SaveKind.Act2Start;
+        else if (Act == 3 && lastSave < SaveKind.Act3Start) kind = SaveKind.Act3Start;
+        else if (atSecondBoss || run.CurrentMapPoint!.Children.Contains(run.Map.BossMapPoint))
+            kind = BeforeBoss;
+        else return;
+        if (kind <= lastSave) return;
+        lastSave = kind;
+        saves.Save(row, run, kind, bossesBeaten);
     }
 
     public async Task<CombatDecision> ChooseCombatActionAsync(CombatState state)
@@ -187,7 +225,12 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public async Task<MapPoint> ChooseMapPointAsync(IReadOnlyList<MapPoint> options)
     {
-        if (options.Count == 1) return options[0];
+        // There are no rewards between final bosses. Keep the map choice there and
+        // when the last floor gave no choice before the first boss.
+        bool showBoss = saving && options[0].PointType == MapPointType.Boss &&
+            (lastSave < BeforeBoss || decisions == 0);
+        if (options.Count == 1 && !showBoss)
+            return options[0];
         int move = await Ask(ChoiceKind.Map, (frame, row) =>
         {
             Outside(frame, row);

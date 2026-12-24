@@ -3,6 +3,8 @@ import csv
 import json
 import time
 
+from sts2rl.practice import KINDS
+
 
 def _buckets(rows, keys, count=150):
     """Average neighboring log rows so a long run stays readable."""
@@ -14,6 +16,19 @@ def _buckets(rows, keys, count=150):
         return sum(values) / len(values) if values else None
 
     return [{k: average(g, k) for k in keys} for g in groups]
+
+
+def _practice(rows, acts):
+    """Use totals from the measured updates, before chart bucketing."""
+    def total(key):
+        return sum(int(r.get(key) or 0) for r in rows)
+
+    decisions = [total(f"decisions_act_{a}") for a in range(1, acts + 1)]
+    played = sum(decisions)
+    if played:
+        restarts = [dict(kind=k, tries=total(f"restarts_ended_{k}"), wins=total(f"restarts_won_{k}"))
+                    for k in KINDS]
+        return dict(acts=[n / played for n in decisions], restarts=restarts)
 
 
 def write_page(folder, state, seconds, limit, tune=None):
@@ -30,6 +45,7 @@ def write_page(folder, state, seconds, limit, tune=None):
                 tests=[json.loads(line) for line in tests.read_text().splitlines()] if tests.exists() else [])
     if tune:
         data["tune"] = tune
+        data["practice"] = _practice(rows, tune.get("acts", 1))
     page = folder / "progress.tmp"
     template = PAGE
     if tune:
@@ -215,12 +231,22 @@ if (D.tune) {
         rate(t.win_rate), number(t.floor), t.stalled, t.errors]);
   }
   const won = D.log.filter(r => r.ended > r.errors).map(r => ({x: r.minutes, y: r.wins / (r.ended - r.errors)}));
-  chart(acts === 1 ? "Practice clears" : "Practice wins", "Completed runs, excluding errors", won, whole, [], 0, 1);
+  chart(acts === 1 ? "Training clears" : "Training wins", "Full games only, excluding errors", won, whole, [], 0, 1);
+  if (D.practice) {
+    const card = el("div", null, "card"), grid = el("table");
+    const shares = D.practice.acts.map((share, i) => `Act ${i + 1} ${pct(share)}`).join(" · ");
+    grid.id = "restarts";
+    card.append(el("h2", "Restarts by kind"), el("p", "Decisions by act  ·  " + shares, "muted"), grid);
+    $("charts").append(card);
+    table("restarts", ["Start", "Tries", "Won"], D.practice.restarts.map(r =>
+      [r.kind.replaceAll("_", " ").replace("act", "Act ").replace("final", "Final"),
+        r.tries.toLocaleString(), r.tries ? pct(r.wins / r.tries) : "—"]));
+  }
   function practice(title, note, key, digits) {
     const points = D.log.filter(r => r[key] != null).map(r => ({x: r.minutes, y: r[key]}));
     chart(title, note, points, x => x.toFixed(digits), [], 0, Math.max(10 ** -digits, ...points.map(p => p.y)) * 1.1);
   }
-  practice("Elites beaten per training run", "Completed runs, excluding errors", "elites_beaten_per_run", 2);
+  practice("Elites beaten per training run", "Full games only, excluding errors", "elites_beaten_per_run", 2);
   practice("Entropy in fights", "Includes card picks in combat", "fight_entropy", 2);
   practice("Entropy outside fights", "Map, rewards and other choices", "outside_entropy", 2);
   practice("Value error", "Mean squared error against the credit target", "value_loss", 4);

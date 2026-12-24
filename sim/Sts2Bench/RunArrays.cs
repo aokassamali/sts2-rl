@@ -46,11 +46,14 @@ sealed class RunArrays(Layout layout, int n, FrameSizes size)
     private readonly int[,] maxHp = layout.Add("option_max_hp", new int[n, Options]);
 
     private readonly long[]? act = size.Full ? layout.Add("act", new long[n]) : null;
+    private readonly long[] boss2 = layout.Add("boss2", new long[n]);
 
-    public void Write(int row, ChoiceKind kind, Player player, int actNumber, int bossId, EventModel? current)
+    public void Write(int row, ChoiceKind kind, Player player, int actNumber, int bossId, int secondBoss,
+        EventModel? current)
     {
         choice[row] = (long)kind;
         boss[row] = bossId;
+        boss2[row] = secondBoss;
         if (act != null) act[row] = actNumber;
         if (current != null) events[row] = Catalog.Runs.Event[current.Id];
         if (player.Relics.Count > size.Relics)
