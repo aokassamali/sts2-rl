@@ -26,9 +26,10 @@ def load_fighter(sim, path=CHECKPOINT):
 
 
 def copy_fight_weights(network, sim, path=CHECKPOINT):
-    """Start RunNet with the fight policy and a fresh value head."""
+    """Start RunNet with the fight policy, a fresh value head and fresh heads for outside fights."""
     fight = _weights(sim, path)
-    fresh = ("value.", "relics.", "potions.", "rooms.", "options.", "situation.", "offers.")
+    fresh = ("value.", "outside_scorer.", "outside_value.",
+             "relics.", "potions.", "rooms.", "options.", "situation.", "offers.")
     expected = {k for k in network.state_dict() if not k.startswith(fresh)}
     weights = {k: v for k, v in fight.items() if not k.startswith("value.")}
     if expected != weights.keys():

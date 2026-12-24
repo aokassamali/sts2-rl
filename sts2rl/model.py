@@ -146,6 +146,17 @@ class RunNet(CombatNet):
         self.offers = OfferEncoder(len(run_vocab["enchantment"]), width)
         # Shops add a third place for a card: in your deck, and you can pay to remove it.
         self.zone = nn.Embedding(4, width, padding_idx=0)
+        # Choices outside fights get their own scorer and value head; fights keep the two above.
+        self.outside_scorer = MoveScorer(width)
+        self.outside_value = ValueHead(width)
+
+    def load_state_dict(self, state, *args, **kwargs):
+        """A network saved with one pair of heads uses that pair outside fights too."""
+        state = dict(state)
+        for old, new in (("scorer.", "outside_scorer."), ("value.", "outside_value.")):
+            for name in [name for name in state if name.startswith(old)]:
+                state.setdefault(new + name[len(old):], state[name])
+        return super().load_state_dict(state, *args, **kwargs)
 
     def forward(self, obs):
         """Take an observation from RunSim. Return [batch, moves] scores and [batch] guesses."""
@@ -169,4 +180,9 @@ class RunNet(CombatNet):
         out, _ = self.transformer(player, cards, card_mask, enemies, enemy_mask, piles,
                                   potions, potion_mask, rooms, room_mask,
                                   options, option_mask, relics, relic_mask)
-        return self.scorer(out, *obs.moves), self.value(out)
+        # True for rows with a fight on screen: the round counter is running or an enemy is there.
+        fight = (obs.player[0][:, 8] != 0) | enemy_mask.any(dim=1)    # [batch]
+        scores = torch.where(fight.unsqueeze(1), self.scorer(out, *obs.moves),
+                             self.outside_scorer(out, *obs.moves))    # [batch, moves]
+        value = torch.where(fight, self.value(out), self.outside_value(out))    # [batch]
+        return scores, value

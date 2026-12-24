@@ -1,4 +1,5 @@
 """The full-run network on real choices from the local server."""
+import copy
 from dataclasses import replace
 import unittest
 
@@ -46,6 +47,39 @@ class RunNetTests(unittest.TestCase):
                 self.assertGreater(mask[row].sum().item(), 1)
                 self.assertTrue(scores[mask].isfinite().all())
                 self.assertTrue((scores[~mask] == float("-inf")).all())
+
+    def test_fights_and_other_choices_are_answered_by_their_own_heads(self):
+        obs, _ = self.seen["fight"]
+        fight = (obs.player[0][:, 8] != 0) | obs.enemies["enemy_ids"].any(1)
+        self.assertTrue(fight.any() and (~fight).any())
+        mask = obs.moves[2]
+        for heads, moved in ((("outside_scorer", "outside_value"), ~fight), (("scorer", "value"), fight)):
+            with self.subTest(heads), torch.no_grad():
+                other = copy.deepcopy(self.net)
+                for head in heads:
+                    for weights in getattr(other, head).parameters():
+                        weights.add_(1.0)
+                before, after = self.net(obs), other(obs)
+                for old, new in zip(before, after):
+                    self.assertTrue(torch.equal(old[~moved], new[~moved]))
+                self.assertTrue((before[1][moved] != after[1][moved]).all())
+                changed = ((before[0] != after[0]) & mask).any(1)
+                self.assertTrue(changed[moved].all())
+
+    def test_a_network_saved_with_one_pair_of_heads_uses_it_everywhere(self):
+        saved = {name: weights for name, weights in self.net.state_dict().items()
+                 if not name.startswith("outside_")}
+        loaded = copy.deepcopy(self.net)
+        loaded.load_state_dict(saved)
+        for old, new in (("scorer", "outside_scorer"), ("value", "outside_value")):
+            for a, b in zip(getattr(loaded, old).parameters(), getattr(loaded, new).parameters()):
+                self.assertTrue(torch.equal(a, b))
+        obs, _ = self.seen["map"]
+        one_pair = copy.deepcopy(self.net)
+        one_pair.outside_scorer, one_pair.outside_value = one_pair.scorer, one_pair.value
+        with torch.no_grad():
+            for a, b in zip(loaded(obs), one_pair(obs)):
+                self.assertTrue(torch.equal(a, b))
 
     def changed(self, kind, field, col, value):
         """How much the scores move when one input of this choice changes."""

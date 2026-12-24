@@ -122,8 +122,9 @@ def copy_run_weights(network, vocabs, path, ascension=0):
     if old != (vocabs | {"encounters": vocabs["encounters"][:count]}):
         raise RuntimeError("Starting checkpoint and RunSim vocabularies differ")
     fresh = network.state_dict()
-    policy = {k: v for k, v in source["network"].items() if not k.startswith("value.")}
-    value = {k: v for k, v in fresh.items() if k.startswith("value.")}
+    guesses = ("value.", "outside_value.")
+    policy = {k: v for k, v in source["network"].items() if not k.startswith(guesses)}
+    value = {k: v for k, v in fresh.items() if k.startswith(guesses)}
     boss = "situation.boss.weight"
     extra = fresh[boss][count + 1:]
     policy[boss] = torch.cat((policy[boss], extra))

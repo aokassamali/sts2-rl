@@ -319,6 +319,7 @@ def standardize(credits, fight):
 def learn(network, optimizer, batch, device, warmup, minibatch=MINIBATCH, learned_rows=None):
     network.requires_grad_(not warmup)
     network.value.requires_grad_(True)
+    network.outside_value.requires_grad_(True)
     advantages = standardize(batch.credits, batch.fight)
     stats = dict(value_loss=None, fight_entropy=None, outside_entropy=None, kl=0., steps=0, learned=0, pieces=0)
     if not len(batch.credits):

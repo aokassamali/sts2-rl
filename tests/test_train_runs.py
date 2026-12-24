@@ -259,6 +259,7 @@ class Table(nn.Module):
         super().__init__()
         self.scores = nn.Embedding(4, 2)
         self.value = nn.Embedding(4, 1)
+        self.outside_value = self.value
         nn.init.zeros_(self.scores.weight)
 
     def forward(self, obs):
@@ -359,7 +360,7 @@ class CheckpointTests(unittest.TestCase):
                     self.assertTrue(torch.equal(v[:n], old[name]))
                     self.assertTrue(torch.equal(v[n:], fresh[name][n:]))
                 else:
-                    expected = fresh[name] if name.startswith("value.") else old[name]
+                    expected = fresh[name] if name.startswith(("value.", "outside_value.")) else old[name]
                     self.assertTrue(torch.equal(v, expected), name)
 
             for key in ("encounters", "run"):
@@ -385,7 +386,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(learn(net, opt, batch, "cpu", True)["steps"], 2)
         changed = {k for k, v in net.state_dict().items() if not torch.equal(before[k], v)}
         self.assertTrue(changed)
-        self.assertTrue(all(k.startswith("value.") for k in changed))
+        self.assertTrue(all(k.startswith(("value.", "outside_value.")) for k in changed))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "checkpoint.pt"
             save(path, net, opt, vocabs, self.done, "cpu")
