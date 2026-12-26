@@ -31,6 +31,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private readonly int acts;
     private readonly IReadOnlyDictionary<string, int> encounters;
     private readonly RunCoverage? coverage;
+    private readonly RunRecording? recording;
+    private readonly Dictionary<int, string>? path;
     private readonly bool saving;
     private SaveKind lastSave;
     private (int Act, int Id, int Second) boss;
@@ -44,11 +46,13 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     private (EventModel Event, int Key)? lastOption;
 
     public Run(string seed, int hp, int acts, int ascension, IReadOnlyDictionary<string, int> encounters,
-        RunCoverage? coverage, bool saving, Position? start, bool exact)
+        RunCoverage? coverage, bool saving, Position? start, bool exact, RunRecording? recording)
     {
         this.acts = acts;
         this.encounters = encounters;
         this.coverage = coverage;
+        this.recording = recording;
+        if (recording != null) path = new();
         this.saving = saving;
         if (start != null)
         {
@@ -82,6 +86,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public void ValidateCompletedCombat(CombatState state)
     {
+        recording?.CompleteCombat(run, player, state);
         if (run.CurrentRoom is CombatRoom { Encounter: { } encounter } combat)
             coverage?.Visit(Act, combat.RoomType.ToString(), encounter.IdEntry);
         if (run.CurrentRoom is CombatRoom { RoomType: RoomType.Boss } room)
@@ -116,6 +121,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             var runner = new RunDriver(run, this);
             if (coverage != null)
                 runner.OnRoomResolved += (point, type) => coverage.Visit(Act, point.PointType.ToString(), type.ToString());
+            if (path != null)
+                runner.OnRoomResolved += (_, type) => path[run.TotalFloor] = type.ToString();
             var result = restart ? await runner.ContinueAsync() : await runner.RunAsync(int.MaxValue);
             if (run.IsGameOver) return 2;
             throw new InvalidOperationException($"Run ended before the boss died: {result.Outcome}");
@@ -143,6 +150,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
             decisions++;
             pending.Take().Answer.SetResult(move);
             pending.Wait(driver);
+            recording?.AfterCombat(player);
         }
         if (driver.IsCompleted) return driver.Result;
         if (acts > 1 && player.Creature.CombatState is { RoundNumber: > 150 }) return 3;
@@ -151,6 +159,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public void Result(Frame frame, int row, int outcome)
     {
+        if (outcome != 0) recording?.Finish(player, path!);
         frame.Result(row, outcome, player.Creature, run.TotalFloor, decisions, Act, bossesBeaten);
         frame.BossStep(row, bossStep);
         if (outcome != 2 || bossEnemies == null) return;
@@ -197,6 +206,9 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         foreach (var point in MapTravel.GetTravelablePointsFrom(run, run.CurrentMapPoint!))
             arrays.Room(row, col++, point, rooms.After(point));
         choice.Write(frame, row);
+        if (path != null && run.CurrentRoom is { } room && room.RoomType != RoomType.Map)
+            path.TryAdd(run.TotalFloor, room.RoomType.ToString());
+        recording?.Observe(run, player, choice.Kind);
         if (frame.Saves != null && run.CurrentRoom is not CombatRoom)
             SaveChoice(frame.Saves, row);
     }
@@ -233,6 +245,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         var pick = new CardPick(request);
         while (pick.Picks.Count < request.MaxCount)
         {
+            if (recording != null) recording.Source = request.Source?.Id.ToString();
             CardModel? selected;
             if (request.IsLiveCombatSelection)
             {
@@ -270,6 +283,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public async Task<MapPoint> ChooseMapPointAsync(IReadOnlyList<MapPoint> options)
     {
+        recording?.EnterRoom(player);
         // There are no rewards between final bosses. Keep the map choice there and
         // when the last floor gave no choice before the first boss.
         bool showBoss = saving && options[0].PointType == MapPointType.Boss &&
@@ -279,6 +293,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         int move = await Ask(ChoiceKind.Map, (frame, row) =>
         {
             Outside(frame, row);
+            if (recording != null) recording.Columns = options.Select(p => p.coord.col).ToArray();
             for (int i = 0; i < options.Count; i++)
                 frame.Move(row, i + 1, frame.Run!.FirstRoom + i);
         });
@@ -300,6 +315,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
     {
         public readonly ChoiceKind Kind = kind;
         public readonly List<T> Moves = [default!];
+        public Dictionary<int, RunRecording.Button>? Buttons;
         public bool CanSkip { get; private set; }
         private readonly List<(CardModel Card, CardZone Zone, int Price, int Bundle, bool Picked, int Move)> cards = new();
         private readonly List<(OptionKind Kind, int Key, int Relic, int Potion, int Price,
@@ -321,8 +337,9 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         }
 
         public void Option(T move, OptionKind kind, int key = 0, int relic = 0, int potion = 0,
-            int price = 0, bool enabled = true, EventAmounts amounts = default)
+            int price = 0, bool enabled = true, EventAmounts amounts = default, RunRecording.Button? button = null)
         {
+            if (button != null) (Buttons ??= new())[options.Count] = button;
             options.Add((kind, key, relic, potion, price, amounts, enabled ? Moves.Count : 0));
             if (enabled) Moves.Add(move);
         }
@@ -363,6 +380,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
         int move = await Ask(menu.Kind, (frame, row) =>
         {
             Outside(frame, row);
+            if (recording != null) recording.Buttons = menu.Buttons;
             if (pick != null)
             {
                 pick.Write(frame, row);
@@ -379,6 +397,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public Task<RewardDecision> ChooseRewardActionAsync(RewardsSet rewards)
     {
+        recording?.AfterCombat(player);
         var next = RewardDecisionClassifier.Classify(rewards);
         if (next is RewardDecisionClassification.Automatic automatic) return Task.FromResult(automatic.Decision);
         var choices = ((RewardDecisionClassification.Choice)next).Candidates;
@@ -401,7 +420,8 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
                     break;
                 case RewardDecision.SelectCardAlternative alt:
                     menu.Option(decision, OptionKind.RewardAlternative,
-                        Catalog.Runs.OptionKey(null, alt.Alternative.OptionId));
+                        Catalog.Runs.OptionKey(null, alt.Alternative.OptionId),
+                        button: recording == null ? null : new(alt.Alternative.OptionId));
                     break;
                 case RewardDecision.ResolveExtra { Reward: PotionReward potion }:
                     menu.Option(decision, OptionKind.Potion, potion: Catalog.Runs.Potion[potion.Potion!.Id]);
@@ -491,6 +511,7 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
 
     public async Task<EventOption> ChooseEventOptionAsync(IReadOnlyList<EventOption> options)
     {
+        recording?.EnterRoom(player);
         var model = ((EventRoom)run.CurrentRoom!).Event;
         coverage?.Visit(Act, model is AncientEventModel ? "Ancient" : "Event", model.GetType().Name);
         var visible = model.GetVisibleState();
@@ -547,7 +568,9 @@ sealed class Run : IGame, IRunDecisionSource, ICombatCompletionValidator
                     potion = Catalog.Runs.Potion[new ModelId("POTION", value.Value)];
             }
             menu.Option(option, OptionKind.EventOption, Catalog.Runs.OptionKey(model.Id, key),
-                relic, potion, price, option.IsEnabled, amounts);
+                relic, potion, price, option.IsEnabled, amounts,
+                recording == null ? null : new(key, shown.Values.Where(v => v.Kind == VisibleValueKind.ContentId)
+                    .ToDictionary(v => v.Name, v => v.Value)));
         }
         var selected = await Choose(menu);
         lastOption = (model, menu.KeyOf(selected));

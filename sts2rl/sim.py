@@ -155,13 +155,14 @@ class RunResult(NamedTuple):
 
 class _Sim:
     def __init__(self, items, slots, threads, max_cards, random_loadout=False, runs=False,
-                 max_decisions=None, acts=1, coverage=None, ascension=0, saves=0):
+                 max_decisions=None, acts=1, coverage=None, ascension=0, saves=0, record=False):
         self.slots = slots
         self._rows = np.arange(slots)
         self._items = items if callable(items) else enumerate(items)
         self._numbers = count()
         self._runs = runs
         self._saves = saves
+        self._record = record
         self._next = [None] * slots
         self._empty = list(range(slots))
         allowed = sorted(os.sched_getaffinity(0))
@@ -173,6 +174,8 @@ class _Sim:
             args.extend(["--max-cards", str(max_cards)])
         if runs:
             args.extend(["--runs", "--ascension", str(ascension)])
+            if record:
+                args.append("--record")
             if saves:
                 args.extend(["--saves", str(saves)])
             if acts != 1:
@@ -286,6 +289,12 @@ class _Sim:
         except BrokenPipeError:
             self._died()
         data = np.frombuffer(buffer, self._frame)[0]
+        if self._record:
+            line = self.process.stdout.readline()
+            if not line:
+                self._died()
+            self.details = json.loads(line)
+            self.player_stats = data["player"]
         self._mask = data["move_mask"]
         if self._saves:
             self._request["position"].fill(0)
@@ -386,10 +395,12 @@ class RunSim(_Sim):
     seeds can be an iterable or a function of the slot returning its next game.
     saves keeps that many positions per kind. saved lists new positions for this frame,
     and attempts also reports refusals and evictions.
+    record exposes raw player_stats and details per slot. view and buttons describe
+    the current observation. fights and final belong to the preceding step.
     """
 
     def __init__(self, seeds, slots=64, threads=1, max_cards=None, max_decisions=None, acts=1,
-                 coverage=None, ascension=0, saves=0):
+                 coverage=None, ascension=0, saves=0, record=False):
         if acts not in (1, 2, 3):
             raise ValueError("acts must be 1, 2 or 3")
         if type(ascension) is not int or not 0 <= ascension <= 10:
@@ -402,7 +413,7 @@ class RunSim(_Sim):
         self.positions = {}
         self.save_skips = dict.fromkeys(KINDS, 0)
         super().__init__(seeds, slots, threads, max_cards, runs=True, max_decisions=max_decisions,
-                         acts=acts, coverage=coverage, ascension=ascension, saves=saves)
+                         acts=acts, coverage=coverage, ascension=ascension, saves=saves, record=record)
 
     def _read_saves(self, data):
         self.saved = []

@@ -28,13 +28,14 @@ static class FightServer
         Console.SetOut(Console.Error);
         int slots = 64, threads = 1, cards = 0, cap = 0, acts = 1, saves = 0;
         int? ascension = null;
-        bool random = false, runs = false;
+        bool random = false, runs = false, record = false;
         RunCoverage? coverage = null;
         for (int i = 0; i < args.Length; i++)
         {
             string flag = args[i];
             if (flag == "--coverage") { coverage = new RunCoverage(args[++i]); continue; }
             if (flag == "--runs") { runs = true; continue; }
+            if (flag == "--record") { record = true; continue; }
             if (flag == "--random-loadout") { random = true; continue; }
             if (++i == args.Length || !int.TryParse(args[i], out int n))
                 throw new ArgumentException($"Expected an integer for {flag}");
@@ -63,6 +64,7 @@ static class FightServer
         if (!runs && ascension.HasValue)
             throw new ArgumentException("--ascension requires --runs");
         if (!runs && saves > 0) throw new ArgumentException("--saves requires --runs");
+        if (!runs && record) throw new ArgumentException("--record requires --runs");
         int level = ascension ?? 0;
         bool full = acts > 1;
         if (cards == 0) cards = full ? 160 : runs ? 32 : 10;
@@ -91,6 +93,7 @@ static class FightServer
         var request = new byte[slots * width];
         var buffer = new byte[layout.Size];
         var games = new IGame?[slots];
+        var records = record ? Enumerable.Range(0, slots).Select(_ => new RunRecording()).ToArray() : null;
         var startErrors = new Exception?[slots];
         int command = 0;
         using var barrier = new Barrier(threads);
@@ -115,6 +118,12 @@ static class FightServer
                 if (threads > 1) barrier.SignalAndWait();
                 frame.Saves?.Publish();
                 layout.Write(output, buffer);
+                if (records != null)
+                {
+                    output.Write(JsonSerializer.SerializeToUtf8Bytes(records, RunRecording.Format));
+                    output.WriteByte((byte)'\n');
+                    foreach (var item in records) item.Clear();
+                }
             }
         }
         catch (EndOfStreamException) { }
@@ -173,7 +182,7 @@ static class FightServer
                 string seed = Encoding.UTF8.GetString(data.Slice(16, length));
                 var deck = MemoryMarshal.Cast<byte, int>(data[(16 + SeedBytes)..]);
                 IGame next = runs ? new Run(seed, hp, acts, level, ids, coverage,
-                    frame.Saves != null, frame.Saves?.Take(row), index == 2)
+                    frame.Saves != null, frame.Saves?.Take(row), index == 2, records?[row])
                     : new Battle(encounters[index], seed, hp, random,
                         deck[0] == -1 ? null : deck.Slice(1, deck[0]).ToArray());
                 games[row] = next;

@@ -62,3 +62,21 @@ You must have Python with PyTorch, and the .NET 9 SDK.
    ```bash
    python train_many.py results/my-run --width 128 --layers 4 --heads 4 --hours 12 --device cuda
    ```
+
+4. Record 1,000 test games.
+
+   ```bash
+   python record_games.py results/my-run/checkpoint.pt games.jsonl.gz --first 1000 --device cuda
+   ```
+
+5. Make the statistics page.
+
+   ```bash
+   python summarise_games.py games.jsonl.gz --out summary
+   ```
+
+6. Make a replay page for one game.
+
+   ```bash
+   python make_replay.py games.jsonl.gz --seed test-529 --out replay.html
+   ```
